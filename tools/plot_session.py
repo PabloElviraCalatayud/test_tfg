@@ -207,12 +207,19 @@ def _jitter(v: float, amount: float, rng: random.Random) -> float:
 def _classify_phase(fsr: list[float], state: dict) -> str:
     heel = max(fsr[9:12])
     fore = max(fsr[0:7])
+    arch = max(fsr[7:9])
     total = max(fsr)
     state["recent_peak"] = total if total > state["recent_peak"] else state["recent_peak"] * 0.985
     state["recent_peak"] = max(state["recent_peak"], 0.05)
     ratio = total / state["recent_peak"]
     if ratio < 0.35:
         return "swing"
+    # Mismo criterio que GaitPhaseClassifier.classify() en gait_phase.dart:
+    # el arco solo domina durante el apoyo medio real (ver _KEYFRAMES), así
+    # que comprobarlo antes que talón-vs-antepié evita reducir el apoyo
+    # medio a un instante de transición.
+    if arch >= heel and arch >= fore:
+        return "mid_stance"
     if heel > fore * 1.3:
         return "initial_contact"
     if fore > heel * 1.3:

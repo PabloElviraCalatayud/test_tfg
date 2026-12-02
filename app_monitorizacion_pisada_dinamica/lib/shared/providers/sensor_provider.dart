@@ -311,6 +311,16 @@ class SensorDataNotifier extends StateNotifier<SensorData>
         _phaseClassifier.reset();
         _lastPhase = GaitPhase.swing;
         debugPrint('[STEPS] Conexion BLE nueva -> base de pasos reseteada');
+      } else if (bleState != BleConnectionState.connected &&
+          lastBleState == BleConnectionState.connected &&
+          isRecording) {
+        // Sin esto, una desconexión a mitad de una grabación real dejaría
+        // la sesión "activa" para siempre (ended_at = null) aunque ya no
+        // vaya a llegar ninguna muestra más -- ni el usuario ni el CSV
+        // exportado tendrían forma de saber que se cortó ahí.
+        debugPrint('[RECORDING] BLE desconectado durante la grabación -> '
+            'parada automática de la sesión');
+        unawaited(stopRecording());
       }
       lastBleState = bleState;
     });

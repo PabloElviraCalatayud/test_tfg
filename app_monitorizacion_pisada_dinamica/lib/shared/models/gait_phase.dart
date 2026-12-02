@@ -61,6 +61,7 @@ class GaitPhaseClassifier {
   // sensor_data.dart (mismo orden de los 12 sensores reales).
   static const List<int> _heelIdx = [9, 10, 11];
   static const List<int> _foreIdx = [0, 1, 2, 3, 4, 5, 6];
+  static const List<int> _archIdx = [7, 8];
 
   static const double _peakDecayPerSample = 0.985;
   static const double _swingRatio = 0.35;
@@ -82,6 +83,7 @@ class GaitPhaseClassifier {
 
     final heel = _maxAt(fsr, _heelIdx);
     final fore = _maxAt(fsr, _foreIdx);
+    final arch = _maxAt(fsr, _archIdx);
     final total = fsr.reduce((a, b) => a > b ? a : b);
 
     _recentPeak =
@@ -90,6 +92,14 @@ class GaitPhaseClassifier {
 
     final loadRatio = total / _recentPeak;
     if (loadRatio < _swingRatio) return GaitPhase.swing;
+
+    // El arco solo soporta carga significativa durante el apoyo medio real
+    // (en GaitWalkSimulator._keyframes el mediopié supera a talón y
+    // antepié justo ahí). Comprobarlo antes que la comparación talón-vs-
+    // antepié evita que el apoyo medio quede reducido al instante en que
+    // ambos coinciden, en vez de durar todo el tramo en que el peso pasa
+    // por el mediopié.
+    if (arch >= heel && arch >= fore) return GaitPhase.midStance;
 
     if (heel > fore * _dominanceRatio) return GaitPhase.initialContact;
     if (fore > heel * _dominanceRatio) return GaitPhase.terminalStance;

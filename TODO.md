@@ -16,28 +16,30 @@ qué falta. Ordenada por prioridad dentro de cada bloque.
 
 ## Clasificador de fase de marcha (`gait_phase.dart`)
 
-- [ ] El `GaitPhaseClassifier` solo compara talón (`_heelIdx`) contra
-  antepié/dedos (`_foreIdx`); nunca mira la zona del arco/mediopié. Por eso
-  `midStance` es casi un instante de transición en vez de una fase sostenida
-  en los datos sintéticos (ver limitación documentada en el commit). Añadir
-  los índices del arco y usar su carga relativa debería dar un `midStance`
-  más realista.
+- [x] ~~El `GaitPhaseClassifier` solo compara talón contra antepié/dedos~~ —
+  ahora también mira la zona del arco/mediopié (`_archIdx`) y la prioriza
+  cuando es la zona dominante, antes de comparar talón-vs-antepié. En la
+  demo (`plot_session.py --demo`) `mid_stance` pasó de ser casi invisible a
+  un 25% de las muestras, una franja sostenida y visible en
+  `ciclo_marcha.png`. Mismo cambio replicado en `tools/plot_session.py`
+  (`_classify_phase`) para que sigan contando la misma historia.
 - [ ] Validar con datos de un dispositivo real (ahora solo se ha probado
   contra el simulador `GaitWalkSimulator`). El ruido/offset real de los FSR
   puede requerir retocar `_dominanceRatio`, `_swingRatio` o `_minPeak`.
-- [ ] Sin tests automatizados. Añadir un test unitario de
-  `GaitPhaseClassifier.classify()` con secuencias FSR sintéticas por fase
-  (ahora mismo la única validación fue visual, vía `plot_session.py --demo`).
+- [x] ~~Sin tests automatizados~~ — añadido
+  `test/gait_phase_classifier_test.dart` (lógica pura, sin providers ni
+  plugins): cubre las 4 fases, el umbral de oscilación y que `reset()`
+  realmente descarta el pico de referencia acumulado.
 
 ## Grabación de sesiones
 
-- [ ] ¿Qué pasa si el BLE se desconecta a mitad de una grabación? No se ha
-  revisado si `stopRecording()` se llama automáticamente o la sesión queda
-  "activa" para siempre en la base de datos. Decidir comportamiento y
-  probarlo.
-- [ ] No hay aviso en la UI si se exporta una sesión con 0 muestras (parar
-  justo después de iniciar). Comprobar que `ExportService` no explota con
-  CSV vacío y, si procede, deshabilitar/ocultar el export en ese caso.
+- [x] ~~¿Qué pasa si el BLE se desconecta a mitad de una grabación?~~ —
+  `sensor_provider.dart` ahora detecta la transición "conectado → no
+  conectado" mientras `isRecording` es true y llama a `stopRecording()`
+  automáticamente, para que la sesión no se quede "activa" para siempre.
+- [x] ~~No hay aviso en la UI si se exporta una sesión con 0 muestras~~ —
+  el botón de exportar de `_SessionTile` (recording_screen.dart) se
+  deshabilita y cambia el tooltip cuando `sampleCount == 0`.
 - [ ] `getRecordingSamplesRaw` carga todas las muestras de la sesión en
   memoria de golpe. Bien para sesiones cortas; para grabaciones muy largas
   (varios minutos a ~8 Hz o más) considerar export por streaming o un aviso
@@ -70,3 +72,7 @@ qué falta. Ordenada por prioridad dentro de cada bloque.
   dispositivo real, solo leído.
 - [ ] Revisar impacto en batería/rendimiento de los inserts en SQLite durante
   grabaciones largas (`appendRecordingSamples` por lotes) — no medido.
+- [x] ~~`test/widget_test.dart` roto~~ — era el test de ejemplo de
+  `flutter create` (clase `MyApp` + contador), nunca actualizado: fallaba
+  siempre porque ni `MyApp` ni el contador existen en `GaitApp`. Sustituido
+  por un smoke test real de `GaitPhaseBadge` (sin providers ni plugins).

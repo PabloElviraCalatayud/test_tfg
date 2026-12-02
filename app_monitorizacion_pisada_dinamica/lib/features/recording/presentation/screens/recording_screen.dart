@@ -290,7 +290,7 @@ class _SessionTileState extends ConsumerState<_SessionTile> {
   }
 
   Future<void> _export() async {
-    if (_exporting) return;
+    if (_exporting || widget.session.sampleCount == 0) return;
     setState(() => _exporting = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -384,7 +384,9 @@ class _SessionTileState extends ConsumerState<_SessionTile> {
             ),
           ),
           IconButton(
-            tooltip: 'Exportar CSV',
+            tooltip: s.sampleCount == 0
+                ? 'Sin muestras que exportar'
+                : 'Exportar CSV',
             icon: _exporting
                 ? const SizedBox(
                     width: 18,
@@ -392,8 +394,14 @@ class _SessionTileState extends ConsumerState<_SessionTile> {
                     child: CircularProgressIndicator(
                         strokeWidth: 2, color: AppColors.accent),
                   )
-                : const Icon(Icons.ios_share, color: AppColors.accent, size: 20),
-            onPressed: _export,
+                : Icon(
+                    Icons.ios_share,
+                    color: s.sampleCount == 0
+                        ? AppColors.textDisabled
+                        : AppColors.accent,
+                    size: 20,
+                  ),
+            onPressed: s.sampleCount == 0 ? null : _export,
           ),
           IconButton(
             tooltip: 'Borrar',
