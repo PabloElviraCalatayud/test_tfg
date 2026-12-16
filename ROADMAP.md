@@ -8,20 +8,18 @@ si ambos alguna vez no coinciden, **este archivo manda**.
 
 ## ⚠️ Lectura obligatoria antes de nada
 
-Con 15 días y una PCB por fabricar, el mayor riesgo del plan es el **envío
-de la PCB**, no el trabajo técnico en sí (software y memoria están ya muy
-avanzados -- ver auditoría más abajo). Dos cosas que hay que resolver HOY,
-no en la fase que les toca:
+La memoria **se entrega en LaTeX/PDF, no impresa** -- elimina todo el riesgo
+de plazos de imprenta que este documento contemplaba antes. Con eso fuera,
+el mayor riesgo real del plan pasa a ser el **envío de la PCB** (fase 3),
+no el trabajo técnico en sí (software y memoria están ya muy avanzados --
+ver auditoría más abajo).
 
-1. **Pregunta al tutor (Alberto Cruz) si una PCB fabricada es requisito
-   estricto de la entrega**, o si basta con el hardware ya validado en
-   breadboard/dev-kit + el diseño de PCB documentado como plano final. Si
-   la respuesta es "no hace falta fabricarla", el plan entero deja de
-   depender de un envío internacional y el riesgo baja muchísimo.
-2. **Comprueba YA el plazo del sitio donde vas a imprimir/encuadernar la
-   memoria.** A finales de diciembre muchas imprentas cierran o reducen
-   horario. Si no lo compruebas esta semana, puedes quedarte sin memoria
-   impresa aunque todo lo demás salga perfecto.
+**Pregunta al tutor (Alberto Cruz) si una PCB fabricada es requisito
+estricto de la entrega**, o si basta con el hardware ya validado en
+breadboard/dev-kit + el diseño de PCB documentado como plano final. Si la
+respuesta es "no hace falta fabricarla", el plan entero deja de depender
+de un envío internacional y el riesgo baja muchísimo. (Tarea movida a la
+Fase 1 -- ya no bloquea el arranque.)
 
 ## Punto de partida real (auditoría del 16 dic 2026)
 
@@ -55,22 +53,27 @@ fracaso -- mejor que arriesgar la entrega por un envío fuera de tu control.
 
 ---
 
-## Fase 0 — Arranque (16 dic, hoy)
+## Fase 0 — Leer antes de replantear (16-17 dic, hoy/mañana)
+
+- [ ] Leer la bibliografía curada en
+      `documentacion/bibliografia_para_leer.md` (papers de arquitectura
+      comparable, validación de sensores, aplicación médica hipotética y
+      fichas técnicas de competidores) antes de tocar objetivos del
+      dispositivo
+
+## Fase 1 — Arranque operativo + validación física (17-19 dic)
+
+No depende de que llegue la PCB nueva: lo operativo se resuelve hablando/
+mirando, y las medidas se hacen sobre el prototipo de breadboard/dev-kit
+que el firmware ya da por validado.
 
 - [ ] Preguntar al tutor si la PCB fabricada es requisito estricto
-- [ ] Comprobar plazos de impresión/encuadernación de la memoria
 - [ ] Confirmar estado real de la carcasa 3D (¿existe ya? ¿dónde?)
 - [ ] Confirmar estado real del backend MQTT→PostgreSQL→Grafana
 - [ ] Corregir el esquemático/PCB de pull-ups al esquema de 2 buses I2C
       validado (GPIO8/9, GPIO4/5, direcciones GND/VCC)
 - [ ] Encargar la fabricación de la PCB corregida con envío exprés
       **(el ítem más urgente de todo el plan — cuanto antes se pida, mejor)**
-
-## Fase 1 — Validación física sobre el hardware ya existente (17-19 dic)
-
-No depende de la PCB nueva: se mide sobre el prototipo de breadboard/dev-kit
-que el firmware ya da por validado.
-
 - [ ] Medir consumo en reposo con BLE conectado (antes y después de
       optimización)
 - [ ] Medir autonomía estimada de batería
@@ -109,8 +112,7 @@ que el firmware ya da por validado.
 
 ## Fase 5 — Entrega (30-31 dic)
 
-- [ ] Imprimir/encuadernar la memoria
-- [ ] Entrega final
+- [ ] Entrega final (compilar y subir el PDF/fuente LaTeX -- no se imprime)
 - [ ] Día 31 libre como margen de seguridad -- úsalo solo si algo de lo
       anterior se retrasa, no lo planifiques de antemano
 
