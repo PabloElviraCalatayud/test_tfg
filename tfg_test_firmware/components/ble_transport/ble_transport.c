@@ -49,6 +49,9 @@ typedef struct {
 
 static QueueHandle_t s_tx_queue = NULL;
 
+static volatile uint32_t s_tx_sent    = 0;
+static volatile uint32_t s_tx_dropped = 0;
+
 /* Forward */
 static void das_ble_advertise(void);
 static int gap_event_cb(struct ble_gap_event *event, void *arg);
@@ -129,7 +132,9 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
         ESP_LOGI(TAG, "Cliente conectado");
         s_conn_handle = event->connect.conn_handle;
 
-        system_state_set(SYS_STATE_CONNECTED);
+        /* Handshake (MTU + parametros de conexion) en curso antes de dar
+         * la conexion por completamente operativa. */
+        system_state_set(SYS_STATE_RUNNING_CONNECTING);
 
         ble_att_set_preferred_mtu(247);
         ble_gattc_exchange_mtu(s_conn_handle, NULL, NULL);
@@ -156,6 +161,8 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
         };
         ble_gap_update_params(s_conn_handle, &conn_params);
 
+        system_state_set(SYS_STATE_RUNNING_CONNECTED);
+
       } else {
         ESP_LOGW(TAG, "Fallo conexión");
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -169,7 +176,9 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
       s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
       s_notify_enabled = false;
 
-      system_state_set(SYS_STATE_RUNNING);
+      /* Perdio el enlace pero sigue muestreando -- distinto del estado
+       * inicial de "anunciando, nunca conectado" que ve RUNNING_ADVERTISING. */
+      system_state_set(SYS_STATE_RUNNING_DISCONNECTED);
 
       das_ble_advertise();
       break;
@@ -265,11 +274,28 @@ bool das_ble_notify(const uint8_t *data, uint16_t len) {
   pkt.len = len;
   memcpy(pkt.data, data, len);
 
-  if (xQueueSend(s_tx_queue, &pkt, pdMS_TO_TICKS(50)) != pdTRUE) {
-    ESP_LOGW(TAG, "queue full");
+  /*
+   * Sin espera (timeout 0): a la cadencia fija de 120Hz del despachador
+   * de paquetes, bloquear aqui aunque sea 1 tick le haria perder su propio
+   * ritmo. Si la cola esta llena simplemente se descarta este paquete --
+   * contabilizado para poder comparar frecuencia real vs teorica (ver
+   * das_ble_get_tx_stats).
+   */
+  if (xQueueSend(s_tx_queue, &pkt, 0) != pdTRUE) {
+    s_tx_dropped++;
     return false;
   }
+
+  s_tx_sent++;
   return true;
+}
+
+ble_tx_stats_t das_ble_get_tx_stats(void) {
+  ble_tx_stats_t stats = {
+    .sent    = s_tx_sent,
+    .dropped = s_tx_dropped,
+  };
+  return stats;
 }
 
 void das_ble_set_cmd_handler(ble_cmd_handler_t handler) {

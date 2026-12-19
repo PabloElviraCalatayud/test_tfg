@@ -14,13 +14,27 @@ static int               s_cb_count = 0;
 
 static const char *state_name(system_state_t s) {
   switch (s) {
-    case SYS_STATE_INIT:      return "INIT";
-    case SYS_STATE_IDLE:      return "IDLE";
-    case SYS_STATE_RUNNING:   return "RUNNING";
-    case SYS_STATE_CONNECTED: return "CONNECTED";
-    case SYS_STATE_OTA:       return "OTA";
-    case SYS_STATE_ERROR:     return "ERROR";
-    default:                  return "UNKNOWN";
+    case SYS_STATE_INIT:                 return "INIT";
+    case SYS_STATE_IDLE:                  return "IDLE";
+    case SYS_STATE_RUNNING_ADVERTISING:   return "RUNNING_ADVERTISING";
+    case SYS_STATE_RUNNING_CONNECTING:    return "RUNNING_CONNECTING";
+    case SYS_STATE_RUNNING_CONNECTED:     return "RUNNING_CONNECTED";
+    case SYS_STATE_RUNNING_DISCONNECTED:  return "RUNNING_DISCONNECTED";
+    case SYS_STATE_OTA:                   return "OTA";
+    case SYS_STATE_ERROR:                 return "ERROR";
+    default:                              return "UNKNOWN";
+  }
+}
+
+bool system_state_is_running(system_state_t s) {
+  switch (s) {
+    case SYS_STATE_RUNNING_ADVERTISING:
+    case SYS_STATE_RUNNING_CONNECTING:
+    case SYS_STATE_RUNNING_CONNECTED:
+    case SYS_STATE_RUNNING_DISCONNECTED:
+      return true;
+    default:
+      return false;
   }
 }
 

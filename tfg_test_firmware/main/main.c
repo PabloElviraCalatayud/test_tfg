@@ -6,6 +6,7 @@
 
 #include "esp_log.h"
 #include "esp_pm.h"
+#include "esp_timer.h"
 
 #include "system_state.h"
 #include "ble_transport.h"
@@ -22,6 +23,22 @@
 #endif
 
 static const char *TAG = "MAIN";
+
+/*
+ * Tasa de PAQUETE, no de refresco por sensor: el ADS1115 (software
+ * polling, sin pin ALRT, I2C a 100kHz -- ver documentacion/
+ * especificacion_tecnica_decisiones_diseno.md) no puede refrescar sus 16
+ * canales a 120Hz. El paquete sale siempre a este ritmo fijo y completo;
+ * fresh_mask (packet_builder.h) le dice al receptor que bloque es dato
+ * nuevo en cada paquete.
+ */
+#define PKT_TICK_HZ            120
+#define PKT_TICK_PERIOD_US     (1000000 / PKT_TICK_HZ)
+#define TELEMETRY_WINDOW_TICKS PKT_TICK_HZ  /* ~1s de ventana para el reporte de Hz real */
+
+static void packet_tick_cb(void *arg) {
+  xTaskNotifyGive((TaskHandle_t)arg);
+}
 
 #if !USE_REAL_SENSORS
 /*
@@ -84,46 +101,58 @@ static void app_task(void *arg) {
 
 #if USE_REAL_SENSORS
   sensor_frame_t frame;
+  uint32_t last_imu_seq = 0;
+  uint32_t last_adc_seq = 0;
+  bool     first_frame  = true;
 #else
   lsm9ds1_data_t imu;
 #endif
 
+  /* Telemetria: Hz real conseguido vs PKT_TICK_HZ teorico + tasa de
+   * descarte de la cola BLE, para poder decidir si la perdida de muestras
+   * es asumible o hace falta bajar la frecuencia / anadir mas margen. */
+  uint32_t window_sent_before    = 0;
+  uint32_t window_dropped_before = 0;
+  int64_t  window_start_us       = esp_timer_get_time();
+  uint32_t tick_count             = 0;
+
   while (1) {
 
-#if USE_REAL_SENSORS
-    /*
-     * Dirigido por eventos: espera a que sensor_manager avise de que hay
-     * una lectura de IMU nueva (~50Hz, el ritmo real del sensor) en vez
-     * de hacer polling a una tasa fija mas alta que la de los datos --
-     * la mayoria de esos ciclos extra solo reenviaban el mismo paquete.
-     */
+    /* Despertado por packet_tick_cb (esp_timer), no por los propios
+     * sensores: el paquete sale siempre al mismo ritmo fijo aunque el ADC
+     * todavia no tenga dato nuevo (ver fresh_mask mas abajo). */
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-#endif
 
     if (system_state_get() == SYS_STATE_OTA) {
-
-      ESP_LOGI(
-        TAG,
-        "[app_task] OTA activo -> pausa"
-      );
-
-      vTaskDelay(
-        pdMS_TO_TICKS(500)
-      );
-
+      /* El propio esp_timer vuelve a despertar esta task en el siguiente
+       * tick; no hace falta vTaskDelay aqui. */
       continue;
     }
+
+    if (system_state_get() != SYS_STATE_RUNNING_CONNECTED) {
+      /* Nadie va a recibir el paquete: no merece la pena construirlo. */
+      continue;
+    }
+
+    uint8_t fresh_mask = 0;
 
 #if USE_REAL_SENSORS
 
     if (!sensor_manager_get_frame(&frame)) {
-
-      vTaskDelay(
-        pdMS_TO_TICKS(10)
-      );
-
       continue;
     }
+
+    if (first_frame || frame.imu_seq != last_imu_seq) {
+      fresh_mask |= PKT_FRESH_IMU;
+      last_imu_seq = frame.imu_seq;
+    }
+
+    if (first_frame || frame.adc_seq != last_adc_seq) {
+      fresh_mask |= PKT_FRESH_ADC;
+      last_adc_seq = frame.adc_seq;
+    }
+
+    first_frame = false;
 
     data.accel_x = frame.ax;
     data.accel_y = frame.ay;
@@ -166,49 +195,44 @@ static void app_task(void *arg) {
 
     mock_read_adc(&data);
 
+    /* El mock genera dato nuevo en cada llamada, no hay nocion de "stale"
+     * que valga la pena simular aqui. */
+    fresh_mask = PKT_FRESH_IMU | PKT_FRESH_ADC;
+
 #endif
 
-    /*
-     * El detalle de IMU/FSR/NTC ya se ve en la linea consolidada que
-     * imprime sensor_manager (2 Hz). Aqui solo dejamos un heartbeat de
-     * estado BLE, throttled a ~1 Hz, para no inundar la consola con un
-     * log por paquete (el bucle corre a ~50 Hz, dirigido por eventos).
-     */
-    static int pkt_count = 0;
-
-    if (packet_build_sensor(
-          &data,
-          pkt_buf,
-          &pkt_len
-        )) {
-
-      das_ble_notify(
-        pkt_buf,
-        (uint16_t)pkt_len
-      );
-
-      pkt_count++;
+    if (packet_build_sensor(&data, fresh_mask, pkt_buf, &pkt_len)) {
+      das_ble_notify(pkt_buf, (uint16_t)pkt_len);
     }
 
-    if (pkt_count >= 50) {
+    /* Telemetria cada ~1s (TELEMETRY_WINDOW_TICKS a PKT_TICK_HZ): Hz real
+     * conseguido vs el objetivo y tasa de descarte de la cola BLE. */
+    tick_count++;
+
+    if (tick_count >= TELEMETRY_WINDOW_TICKS) {
+      ble_tx_stats_t stats = das_ble_get_tx_stats();
+
+      uint32_t sent_delta    = stats.sent    - window_sent_before;
+      uint32_t dropped_delta = stats.dropped - window_dropped_before;
+      int64_t  now_us        = esp_timer_get_time();
+      double   elapsed_s     = (now_us - window_start_us) / 1e6;
+      double   real_hz       = (elapsed_s > 0) ? (sent_delta / elapsed_s) : 0;
+      uint32_t attempted     = sent_delta + dropped_delta;
+      double   drop_pct      = (attempted > 0) ? (100.0 * dropped_delta / attempted) : 0;
 
       ESP_LOGI(
         TAG,
-        "BLE %s | %d paquetes/s",
+        "BLE %s | %.1fHz real (objetivo %dHz) | enviados=%u descartados=%u (%.1f%%) en %.2fs",
         das_ble_is_connected() ? "OK" : "no conn",
-        pkt_count
+        real_hz, PKT_TICK_HZ,
+        (unsigned int)sent_delta, (unsigned int)dropped_delta, drop_pct, elapsed_s
       );
 
-      pkt_count = 0;
+      window_sent_before    = stats.sent;
+      window_dropped_before = stats.dropped;
+      window_start_us       = now_us;
+      tick_count            = 0;
     }
-
-#if !USE_REAL_SENSORS
-    /* Rama mock: no hay sensor_manager que avise por notificacion, asi
-     * que se mantiene el ritmo por polling. */
-    vTaskDelay(
-      pdMS_TO_TICKS(10)
-    );
-#endif
   }
 }
 
@@ -304,8 +328,10 @@ void app_main(void) {
 
 #endif
 
+  /* Arranca muestreando y anunciando por BLE, todavia sin conexion --
+   * ver system_state.h para el resto de sub-estados RUNNING_*. */
   system_state_set(
-    SYS_STATE_RUNNING
+    SYS_STATE_RUNNING_ADVERTISING
   );
 
   TaskHandle_t app_task_handle;
@@ -319,11 +345,23 @@ void app_main(void) {
     &app_task_handle
   );
 
-#if USE_REAL_SENSORS
-  /* app_task espera en ulTaskNotifyTake() a que sensor_manager avise de
-   * una lectura de IMU nueva -- ver comentario en app_task(). */
-  sensor_manager_set_notify_task(app_task_handle);
-#endif
+  /*
+   * app_task despierta por este esp_timer periodico, no por evento de
+   * sensor: es lo que fija el ritmo de paquete a 120Hz (ver comentario
+   * junto a PKT_TICK_HZ). Se usa esp_timer y no vTaskDelay/vTaskDelayUntil
+   * porque CONFIG_FREERTOS_HZ=100 (tick de 10ms) no puede expresar un
+   * periodo de ~8.3ms -- subir el tick de FreeRTOS afectaria a la
+   * resolucion de todos los vTaskDelay del firmware, asi que se evita.
+   */
+  const esp_timer_create_args_t pkt_tick_args = {
+    .callback = packet_tick_cb,
+    .arg      = (void *)app_task_handle,
+    .name     = "pkt_tick",
+  };
+
+  esp_timer_handle_t pkt_tick_timer;
+  ESP_ERROR_CHECK(esp_timer_create(&pkt_tick_args, &pkt_tick_timer));
+  ESP_ERROR_CHECK(esp_timer_start_periodic(pkt_tick_timer, PKT_TICK_PERIOD_US));
 
   ESP_LOGI(
     TAG,

@@ -87,13 +87,13 @@ static void ota_task(void *arg) {
 
       if (!ota_part) {
         send_ack(OTA_CMD_START, OTA_STATUS_ERR);
-        system_state_set(SYS_STATE_RUNNING);
+        system_state_set(SYS_STATE_RUNNING_CONNECTED);
         break;
       }
 
       if (esp_ota_begin(ota_part, OTA_WITH_SEQUENTIAL_WRITES, &ota_handle) != ESP_OK) {
         send_ack(OTA_CMD_START, OTA_STATUS_ERR);
-        system_state_set(SYS_STATE_RUNNING);
+        system_state_set(SYS_STATE_RUNNING_CONNECTED);
         break;
       }
 
@@ -128,14 +128,14 @@ static void ota_task(void *arg) {
       if (esp_ota_end(ota_handle) != ESP_OK) {
         send_ack(OTA_CMD_END, OTA_STATUS_ERR);
         ota_active = false;
-        system_state_set(SYS_STATE_RUNNING);
+        system_state_set(SYS_STATE_RUNNING_CONNECTED);
         break;
       }
 
       if (esp_ota_set_boot_partition(ota_part) != ESP_OK) {
         send_ack(OTA_CMD_END, OTA_STATUS_ERR);
         ota_active = false;
-        system_state_set(SYS_STATE_RUNNING);
+        system_state_set(SYS_STATE_RUNNING_CONNECTED);
         break;
       }
 
@@ -155,7 +155,7 @@ static void ota_task(void *arg) {
 
       ota_active = false;
       send_ack(OTA_CMD_ABORT, OTA_STATUS_OK);
-      system_state_set(SYS_STATE_RUNNING);
+      system_state_set(SYS_STATE_RUNNING_CONNECTED);
       break;
     }
 
