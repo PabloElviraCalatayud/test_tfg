@@ -3,26 +3,23 @@
 #include <stdbool.h>
 
 /*
- * El prefijo RUNNING_ en los cuatro estados centrales indica que el
- * muestreo de sensores esta activo en todos ellos -- es la forma de
- * representar "ejecucion" como condicion compartida por los distintos
- * sub-estados del enlace BLE sin mantener una segunda variable de estado
- * en paralelo. Ver documentacion/especificacion_tecnica_decisiones_diseno.md
- * para el razonamiento completo.
+ * No existe un estado de reposo/IDLE separado: RUNNING_ADVERTISING ES el
+ * estado base del sistema (BLE siempre anunciando). El muestreo de
+ * sensores (IMU/ADC) solo esta activo en RUNNING_CONNECTED -- mientras
+ * solo se anuncia o se ha perdido la conexion, el unico periferico activo
+ * es el radio BLE; el resto se mantiene apagado (ver sensor_manager.c,
+ * on_system_state_change, y documentacion/
+ * especificacion_tecnica_decisiones_diseno.md).
  */
 typedef enum {
   SYS_STATE_INIT,                 /* arranque                                    */
-  SYS_STATE_IDLE,                 /* reposo: sensores parados, BLE sin anunciar  */
-  SYS_STATE_RUNNING_ADVERTISING,  /* muestreando, anunciando BLE, sin conexion   */
+  SYS_STATE_RUNNING_ADVERTISING,  /* estado base: anunciando BLE, sensores OFF   */
   SYS_STATE_RUNNING_CONNECTING,   /* handshake BLE en curso (transicion breve)   */
-  SYS_STATE_RUNNING_CONNECTED,    /* BLE conectado, enviando paquetes            */
-  SYS_STATE_RUNNING_DISCONNECTED, /* perdio el enlace BLE; sigue muestreando     */
+  SYS_STATE_RUNNING_CONNECTED,    /* BLE conectado, sensores ON, enviando datos  */
+  SYS_STATE_RUNNING_DISCONNECTED, /* perdio el enlace BLE, sensores OFF de nuevo */
   SYS_STATE_OTA,                  /* recibiendo firmware nuevo                   */
   SYS_STATE_ERROR
 } system_state_t;
-
-/** true para cualquiera de los 4 sub-estados RUNNING_* (muestreo activo). */
-bool system_state_is_running(system_state_t s);
 
 typedef void (*sys_state_cb_t)(system_state_t);
 

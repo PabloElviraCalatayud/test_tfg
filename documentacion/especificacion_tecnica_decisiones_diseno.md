@@ -72,45 +72,64 @@ Investigadas a petición explícita del autor. Fuentes: documentación oficial d
 **Aprobado e implementado:**
 
 4. **Apagar periféricos no usados.** Confirmado por lectura del código: el ADC interno propio del ESP32-S3 (distinto de los ADS1115 externos) nunca se usa en el firmware, no hace falta tocar nada. Desactivada en `sdkconfig` la consola secundaria por USB-Serial-JTAG (`CONFIG_ESP_CONSOLE_SECONDARY_NONE=y` en vez de `CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG`) — la UART0 primaria ya basta para depuración, mantener el espejo por USB-Serial-JTAG solo mantenía el periférico activo sin necesidad. **No** se tocó `CONFIG_USJ_ENABLE_USB_SERIAL_JTAG` (el enable del driver a más bajo nivel): puede seguir haciendo falta para flashear/monitorizar por el puerto USB nativo del ESP32-S3 y no tengo forma de validarlo sin el hardware delante — si quieres que también se desactive dime cómo flasheas/monitorizas normalmente la placa.
+5. **Sensores (IMU/ADC) apagados fuera de una conexión BLE activa.** No es solo "apagar lo no usado" en sentido estricto, sino una extensión del mismo principio: `sensor_manager` ahora arranca `imu_task`/`adc_task` únicamente al entrar en `RUNNING_CONNECTED` y las para en cualquier otro estado salvo `OTA` (ver §6) — mientras el dispositivo solo anuncia BLE o ha perdido la conexión, el único periférico activo es el radio BLE. No hace falta un estado `IDLE` separado para esto (ver §5): el gating ya es automático según si hay o no conexión real.
 
-**Sin decidir todavía (no rechazadas, solo no abordadas en tu última respuesta):**
+**Descartado — decisión cerrada:**
+
+3. **Deep sleep.** Confirmado que corta por completo el radio/stack NimBLE (solo persiste RTC memory; al despertar hay que re-inicializar NimBLE y volver a anunciar/reconectar desde cero) — a diferencia del light-sleep automático ya implementado (`esp_pm_configure`, `light_sleep_enable=true`), que SÍ es compatible con NimBLE: es precisamente el mecanismo estándar de ahorro de BLE en ESP-IDF (el controlador BLE coordina sus ventanas de advertising/conexión con el "lock" de power management, entrando en light-sleep en los huecos entre eventos de radio sin salir del stack). Se descarta deep sleep porque no hay una fuente de despertar viable: un timer RTC/programado no sirve porque no se puede predecir cuándo el usuario retoma la marcha, y no existe ningún otro wake source (botón físico, GPIO de interrupción) en el diseño actual. El ahorro de energía durante los periodos sin conexión recae por tanto en light-sleep automático + el gating de sensores del punto 5 (que ya reduce sustancialmente la carga de CPU en esos periodos, haciendo que light-sleep se active más y más profundamente sin cambio de código adicional).
+
+**Sin decidir todavía (no rechazadas, solo no abordadas):**
 
 1. Bajar `min_freq_mhz` por debajo de 80MHz (p. ej. 40MHz) — riesgo bajo de latencia de interrupción adicional, a validar con una prueba de estabilidad BLE a 120Hz.
-2. Parámetros de conexión BLE (connection interval/latency) distintos en `IDLE`/`RUNNING_DISCONNECTED` vs. `RUNNING_CONNECTED` — sin margen de ahorro durante una sesión activa a 120Hz, solo aplicable fuera de sesión.
-3. Deep sleep real en `IDLE` (vs. el light-sleep automático actual) — requiere re-inicializar I2C/IMU/ADS1115/NimBLE al despertar y decidir la fuente de wake-up.
+2. Parámetros de conexión BLE (connection interval/latency) distintos en `RUNNING_ADVERTISING`/`RUNNING_DISCONNECTED` vs. `RUNNING_CONNECTED` — sin margen de ahorro durante una sesión activa a 120Hz (ya exige intervalo corto y latency≈0), solo podría aplicar antes/después de una sesión; no toca durante la propia conexión de datos.
 
-Dime si quieres que implemente alguna de estas tres o las dejamos aparcadas por ahora.
+Dime si quieres que implemente alguna de estas dos o las dejamos aparcadas por ahora.
 
 ---
 
-## 5. Máquina de estados — **DECIDIDO E IMPLEMENTADO**
+## 5. Máquina de estados — **DECIDIDO E IMPLEMENTADO** (revisado)
 
-Aprobado por el autor e implementado en `system_state.c`/`.h`, `ble_transport.c` y `ota_manager.c`:
+Tras valorar el enum inicial, el autor concluyó que un estado `IDLE` separado no tiene sentido: no existe ningún mecanismo (ni se va a construir uno) para que la app le pida al ESP32-S3 que entre en reposo, así que nunca se habría alcanzado en la práctica. **`RUNNING_ADVERTISING` es el estado base real del sistema** desde el arranque. Enum final, implementado en `system_state.c`/`.h`, `ble_transport.c` y `ota_manager.c`:
 
 ```
-SYS_STATE_INIT                    // arranque, como hoy
-SYS_STATE_IDLE                    // reposo: sensores parados, BLE sin anunciar
-SYS_STATE_RUNNING_ADVERTISING     // muestreando + anunciando BLE, esperando conexión
+SYS_STATE_INIT                    // arranque
+SYS_STATE_RUNNING_ADVERTISING     // estado base: anunciando BLE, sensores OFF
 SYS_STATE_RUNNING_CONNECTING      // handshake BLE en curso (transición breve)
-SYS_STATE_RUNNING_CONNECTED       // BLE conectado, enviando paquetes a 120Hz
-SYS_STATE_RUNNING_DISCONNECTED    // perdió el enlace BLE; sigue muestreando y re-anunciando
+SYS_STATE_RUNNING_CONNECTED       // BLE conectado, sensores ON, enviando paquetes a 120Hz
+SYS_STATE_RUNNING_DISCONNECTED    // perdió el enlace BLE, sensores OFF de nuevo
 SYS_STATE_OTA                     // recibiendo firmware nuevo (ya existente)
 SYS_STATE_ERROR                   // ya existente
 ```
 
-El prefijo `RUNNING_` en los cuatro estados centrales dice explícitamente que el muestreo de sensores está activo en todos ellos — es la forma de representar "ejecución" como condición compartida por todos los sub-estados de BLE sin crear una segunda variable de estado independiente. Nueva función `system_state_is_running()` para comprobar ese grupo sin un switch repetido en cada sitio que lo necesita.
-
-**Pendiente, no implementado todavía (requiere inventar un mecanismo nuevo, fuera de lo discutido hasta ahora):** no existe todavía ningún comando BLE para que la app le pida al ESP32-S3 que entre/salga de `IDLE` — el firmware arranca directamente en `RUNNING_ADVERTISING` y nunca entra en `IDLE` por sí solo. Si quieres un "iniciar/detener sesión" real desde la app, hace falta un comando nuevo en el characteristic CHR_CMD (como ya existen los de OTA) — dime si lo quieres y lo añado.
+Se retiró también `system_state_is_running()` (ya no tiene ningún uso tras este cambio, ver §6).
 
 ---
 
-## 6. Orquestación de tareas de sensores — **DECIDIDO E IMPLEMENTADO**
+## 6. Orquestación de tareas de sensores — **DECIDIDO E IMPLEMENTADO** (revisado)
 
-`sensor_manager` registra un callback con `system_state_register_cb` y reacciona a cada transición: crea `imu_task`/`adc_task` (`sensor_manager_start()`) al entrar en cualquier `RUNNING_*`, y las destruye de forma ordenada (`sensor_manager_stop()`) al entrar en `IDLE` o `ERROR`. "Ordenada" en la práctica: cada tarea comprueba un flag al principio de su propia iteración (nunca a mitad de una transacción I2C) y se auto-elimina (`vTaskDelete(NULL)`) señalizando un semáforo contador que `sensor_manager_stop()` espera antes de devolver el control — así nunca hay dos tareas pisándose en el mismo bus I2C ni una tarea muerta a medio escribir un registro del ADS1115. `console_task` queda fuera de este ciclo (no toca hardware, solo lee el frame compartido y hace log) y sigue siempre activa. `OTA` no para el muestreo, solo pausa el envío de paquetes (ver `app_task` en `main.c`) — no se tocó ese comportamiento ya existente.
+Cambio de criterio respecto a la primera versión: ya no basta con estar en "algún `RUNNING_*`" para que los sensores muestreen. **Los sensores (IMU/ADC, I2C) solo están activos con BLE realmente conectado** — mientras el sistema solo anuncia (`RUNNING_ADVERTISING`) o ha perdido la conexión (`RUNNING_DISCONNECTED`), el único periférico activo es el radio BLE, el resto se mantiene apagado. `sensor_manager` registra un callback con `system_state_register_cb`: crea `imu_task`/`adc_task` (`sensor_manager_start()`) solo al entrar en `RUNNING_CONNECTED`, y las destruye de forma ordenada (`sensor_manager_stop()`) al entrar en cualquier otro estado salvo `OTA`. "Ordenada" en la práctica: cada tarea comprueba un flag al principio de su propia iteración (nunca a mitad de una transacción I2C) y se auto-elimina (`vTaskDelete(NULL)`) señalizando un semáforo contador que `sensor_manager_stop()` espera antes de devolver el control — así nunca hay dos tareas pisándose en el mismo bus I2C ni una tarea muerta a medio escribir un registro del ADS1115. `console_task` queda fuera de este ciclo (no toca hardware, solo lee el frame compartido y hace log) y sigue siempre activa. `OTA` sigue siendo la única excepción que no para el muestreo (solo pausa el envío de paquetes, ver `app_task` en `main.c`).
 
 ---
 
-## 7. Flujo de datos y fases de validación — **DECIDIDO**
+## 7. Detección de inmovilidad y reseteo de error acumulado (ZUPT) — **PROPUESTA, pendiente de aprobación**
+
+**La técnica que el autor describe tiene nombre: Zero Velocity Update (ZUPT).** Es la técnica estándar en sistemas de navegación inercial a pie (foot-mounted INS) para pedestrian dead-reckoning: detectar los instantes de velocidad cero del pie (fase de apoyo/stance) y usarlos para resetear el error acumulado por doble integración del acelerómetro/giroscopio, evitando que la deriva crezca sin límite durante la marcha. Referencia clásica: Foxlin, E. (2005), *"Pedestrian Tracking with Shoe-Mounted Inertial Sensors"*, IEEE Computer Graphics and Applications — el mismo planteamiento (sensores en el pie/calzado) que este TFG.
+
+**Dónde vive esto (importante antes de implementar nada):** el firmware no lleva ningún estado integrado que "resetear" — `imu_driver`/`ads1115` solo leen registros crudos en cada ciclo, sin acumular nada entre lecturas (coherente con la decisión de la §2: filtrado y cualquier integración viven en la app). Un reset de error acumulado solo tiene sentido allí donde SÍ se acumula ese error: un futuro filtro de orientación/dead-reckoning en la app Flutter. Ahora mismo `packet_decoder.dart` solo calcula roll/pitch/yaw de forma instantánea con `atan2` sobre accel/mag — no integra nada, no hay deriva que corregir todavía. **Esto significa que el detector de inmovilidad se puede construir ya (como señal independiente), pero el "reset" en sí no tiene ningún efecto real hasta que exista ese filtro integrador.**
+
+**Propuesta concreta del detector (condición AND, tal y como la describe el autor):**
+1. **FSR:** varios sensores distribuidos por el pie (no solo talón o solo punta) por encima de un umbral de contacto, sostenido durante una ventana corta reciente (no un único paquete instantáneo) — para no depender de que dos sensores concretos coincidan en el mismo ciclo de refresco del ADC.
+2. **IMU:** lecturas casi constantes sobre esa misma ventana. Aquí propongo una matización a lo que describes: para "quieto" strictamente, el **giroscopio** (velocidad angular) es la señal más fiable en la literatura ZUPT — un pie realmente parado debe dar una magnitud de giro cercana a 0 en las 3 ejes, mientras que el acelerómetro en reposo sigue viendo 1g de gravedad repartido según la orientación (nunca "constante en 0", solo estable). Propongo usar varianza/rango del **módulo del vector de giroscopio** sobre la ventana como señal principal, y la del acelerómetro como apoyo — no como sustituto.
+3. **Combinación:** ambas condiciones (1) y (2) deben cumplirse a la vez (AND), exactamente por el motivo que das: un patrón de pisada plana (pies planos u otra patología) puede activar todos los FSR a la vez sin que el usuario esté parado, y ahí el giroscopio sigue mostrando el movimiento real de la marcha.
+4. **Disparo manual:** además del automático, un comando BLE nuevo (mismo patrón que los comandos OTA en `CHR_CMD`) para que la app pueda forzar el reset bajo petición del usuario.
+
+**Parámetros que propongo por defecto (a falta de tus valores, ajustables después con datos reales de `tools/plot_session.py`):** ventana deslizante de ~500ms-1s; umbral de FSR en gramos ya calibrados (`sensor_calibration.dart`) en vez de cuentas RAW; umbral de giroscopio en °/s a determinar empíricamente (valor típico en literatura ZUPT: unos pocos °/s).
+
+**Antes de implementar, necesito que confirmes:** (a) ¿construyo primero el filtro de orientación/dead-reckoning en la app (el que realmente acumula el error a resetear), o (b) implemento solo el detector de inmovilidad ahora como señal reutilizable (`isUserStationary`) y dejamos el reset-del-filtro para cuando ese filtro exista? (c) ¿el umbral de giroscopio como señal principal te parece bien, o prefieres que el criterio IMU se base en el acelerómetro como describiste originalmente?
+
+---
+
+## 8. Flujo de datos y fases de validación — **DECIDIDO**
 
 Arquitectura general: ESP32-S3 (sensores) → BLE → app Flutter (punto medio de distribución) → desde ahí, a elección: plataforma cloud de la universidad, cualquier otro dispositivo, o solo visualización local en el propio móvil.
 
@@ -119,29 +138,29 @@ Fases de trabajo (orden de ejecución del proyecto, no capas de arquitectura):
 2. **Graficado en Python** sobre el ordenador (Ubuntu 24.04), con pandas/matplotlib.
 3. **Comparación contra gold standard** usando las métricas de `validacion_estadistica_metodologia.md` (Shapiro-Wilk, Pearson, Bland-Altman, ICC) — criterio de validez de los datos antes de seguir.
 4. **Integración visual en la app** (lavado de cara del Flutter existente) una vez validados los datos.
-5. **Envío a la plataforma cloud de la universidad** (ver §8) — gestión de la conexión únicamente, no de la plataforma en sí.
+5. **Envío a la plataforma cloud de la universidad** (ver §9) — gestión de la conexión únicamente, no de la plataforma en sí.
 
 ---
 
-## 8. Plataforma cloud de la universidad — **DECIDIDO**
+## 9. Plataforma cloud de la universidad — **DECIDIDO**
 
 Todas las conexiones ya existentes en la app a la plataforma de la universidad se mantienen tal cual y se respetan sin modificar — incluido el broker MQTT actual (`mqtt_service.dart`: `wss://broker.emqx.io:8084/mqtt`, con el backend de la universidad almacenando en PostgreSQL y visualizando en Grafana, según la memoria ya existente). El resto de la aplicación (pantallas, arquitectura visual, estado) se puede rediseñar por completo. No gestiono la plataforma en sí (base de datos, Grafana, triggers de anomalías), solo la conexión/envío desde la app.
 
 ---
 
-## 9. Explícitamente fuera de mi alcance
+## 10. Explícitamente fuera de mi alcance
 
 - **Diseño físico de la PCB** (layout, componentes, rutado): lo fabrica el autor en laboratorio. No tomo decisiones aquí.
 - **Plataforma cloud de la universidad en sí** (base de datos, Grafana, lógica de triggers): solo gestiono la conexión desde la app, reutilizando lo ya existente.
 
 ---
 
-## 10. Resumen de puntos pendientes
-
-Los 3 puntos que estaban pendientes de aprobación (máquina de estados, formato de paquete, gating de periféricos) ya están aprobados e implementados. Quedan abiertos:
+## 11. Resumen de puntos pendientes
 
 | # | Punto | Estado |
 |---|-------|--------|
-| 1 | Ahorro energético adicional: bajar `min_freq_mhz`, parámetros de conexión BLE por estado, deep sleep en `IDLE` (§4.2) | Sin decidir — no rechazadas, solo no abordadas todavía |
-| 2 | Comando BLE para entrar/salir de `IDLE` desde la app (§5) | No implementado — requiere definir un comando nuevo, no discutido hasta ahora |
+| 1 | Ahorro energético adicional: bajar `min_freq_mhz`, parámetros de conexión BLE por estado (§4.2) | Sin decidir — no rechazadas, solo no abordadas todavía |
+| 2 | Detector de inmovilidad ZUPT + qué construir primero (§7) | Propuesta enviada, pendiente de tus respuestas a (a)/(b)/(c) |
 | 3 | Verificación de compilación real (`idf.py build`) | No se ha podido hacer: este sandbox no tiene el toolchain de ESP-IDF instalado |
+
+Resueltos en esta ronda: eliminación de `SYS_STATE_IDLE` (§5), gating de sensores a `RUNNING_CONNECTED` (§6), descarte de deep sleep (§4.2).
