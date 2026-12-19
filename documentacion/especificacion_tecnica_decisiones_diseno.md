@@ -4,7 +4,7 @@
 >
 > Las decisiones aquí marcadas como **DECIDIDO** han sido confirmadas explícitamente por el autor del TFG. Las marcadas como **PROPUESTA — pendiente de aprobación** son propuestas mías a la espera de confirmación explícita antes de implementarse; no se debe asumir que son definitivas. El diseño físico de la PCB queda fuera de este documento: se fabrica en laboratorio por el autor y no es una decisión que me corresponda.
 
-Última actualización: 19 dic 2025, tras la ronda de respuestas a las dudas de arranque de la reconstrucción "desde 0".
+Última actualización: 19 dic 2026, tras la decisión Opción 1 vs. Opción 2 para el filtro de orientación/posición (§7).
 
 ---
 
@@ -111,11 +111,20 @@ Cambio de criterio respecto a la primera versión: ya no basta con estar en "alg
 
 ---
 
-## 7. Detección de inmovilidad y reseteo de error acumulado (ZUPT) — **PROPUESTA, pendiente de aprobación**
+## 7. Detección de inmovilidad y reseteo de error acumulado (ZUPT) — **DECIDIDO**
 
 **La técnica que el autor describe tiene nombre: Zero Velocity Update (ZUPT).** Es la técnica estándar en sistemas de navegación inercial a pie (foot-mounted INS) para pedestrian dead-reckoning: detectar los instantes de velocidad cero del pie (fase de apoyo/stance) y usarlos para resetear el error acumulado por doble integración del acelerómetro/giroscopio, evitando que la deriva crezca sin límite durante la marcha. Referencia clásica: Foxlin, E. (2005), *"Pedestrian Tracking with Shoe-Mounted Inertial Sensors"*, IEEE Computer Graphics and Applications — el mismo planteamiento (sensores en el pie/calzado) que este TFG.
 
-**Dónde vive esto (importante antes de implementar nada):** el firmware no lleva ningún estado integrado que "resetear" — `imu_driver`/`ads1115` solo leen registros crudos en cada ciclo, sin acumular nada entre lecturas (coherente con la decisión de la §2: filtrado y cualquier integración viven en la app). Un reset de error acumulado solo tiene sentido allí donde SÍ se acumula ese error: un futuro filtro de orientación/dead-reckoning en la app Flutter. Ahora mismo `packet_decoder.dart` solo calcula roll/pitch/yaw de forma instantánea con `atan2` sobre accel/mag — no integra nada, no hay deriva que corregir todavía. **Esto significa que el detector de inmovilidad se puede construir ya (como señal independiente), pero el "reset" en sí no tiene ningún efecto real hasta que exista ese filtro integrador.**
+**Alcance final: Opción 1 (solo orientación) — Opción 2 (posición/desplazamiento) descartada.** El punto que quedaba abierto en este documento era qué calcula el futuro filtro integrador de la app: solo **orientación** (roll/pitch/yaw, autocorregida continuamente contra gravedad y campo magnético) frente a **posición/desplazamiento del pie** mediante doble integración del acelerómetro (dead-reckoning real, con parámetros de calibración por usuario del tipo `longitud_zancada = K·(a_max − a_min)^(1/4)`, Weinberg 2002). El autor ha decidido ir con la **Opción 1**, descartando la Opción 2 — incluida su variante refinada de 3 constantes K calibradas por el usuario a 3 velocidades (caminar / paso ligero / correr) — **por los siguientes motivos, en sus propias palabras:**
+
+1. **Calibración no estable en el tiempo.** La Opción 2 exige al usuario una calibración por su parte que no es fija: si, por ejemplo, un atleta mejora su fitness, su constante K para correr queda desactualizada, y si el usuario no recalibra, las mediciones quedan invalidadas sin que esto sea evidente. Si esta recalibración debe repetirse con cierta frecuencia, el dispositivo se convierte "más en una tarea para el usuario que en una herramienta de utilidad".
+2. **Riesgo de error del usuario al calibrar.** El propio usuario puede realizar mal las caminatas de calibración (distancia, ritmo, etc.), introduciendo un error silencioso en la constante K que luego se propaga a todas las métricas derivadas.
+
+El autor fue explícito en que la decisión se toma **por estos dos motivos, no por los que yo había planteado** (ver más abajo). Nota de redacción: el autor consideró y descartó la Opción 2 — no la llegó a *validar* (probar con datos) antes de descartarla; se evaluó sobre el papel y se decidió no implementarla.
+
+*Consideraciones de apoyo (secundarias, no la base de la decisión del autor):* el calendario del proyecto (entrega 31 dic, ventana de ~12 días en el momento de esta decisión) hacía arriesgada la Opción 2 en términos de alcance; además, validar la Opción 2 sin gold standard exige necesariamente caminatas reservadas como *held-out* para evitar circularidad (calibrar y validar con los mismos datos, ver Saeb et al. 2017, *GigaScience*), y el régimen de carrera (fase de vuelo, ausente al caminar) podría invalidar reutilizar la misma fórmula que para caminar. Referencias de apoyo citadas en la conversación: Öberg, Karsznia & Öberg (1993), *J Rehabil Res Dev* (variabilidad de parámetros de la marcha por altura/edad/sexo y dependencia con la velocidad); Weinberg (2002), Analog Devices AN-602 (K específica por persona).
+
+**Consecuencia para el detector de inmovilidad (este §7):** con la Opción 1, no existen estados de velocidad/posición que "resetear" en sentido ZUPT clásico — la orientación (Mahony/Madgwick/EKF, ver propuesta pendiente de filtro de orientación) ya se autocorrige de forma continua contra gravedad y campo magnético, por lo que no acumula deriva sin límite. El detector de inmovilidad descrito abajo se mantiene igualmente útil, pero con un propósito más acotado: usar los instantes de reposo confirmado para **reestimar/corregir el bias del giroscopio** (en reposo real, cualquier lectura de velocidad angular no nula es bias puro, no movimiento) — una corrección complementaria a la que ya aplican internamente los filtros de orientación candidatos, no un reseteo de posición. Esta integración concreta se detallará en la propuesta de filtro de orientación, pendiente de presentar al autor.
 
 **Propuesta concreta del detector (condición AND, tal y como la describe el autor) — B y C ya confirmados por el autor:**
 1. **FSR:** varios sensores distribuidos por el pie (no solo talón o solo punta) por encima de un umbral de contacto, sostenido durante una ventana corta reciente (no un único paquete instantáneo) — para no depender de que dos sensores concretos coincidan en el mismo ciclo de refresco del ADC.
@@ -123,8 +132,6 @@ Cambio de criterio respecto a la primera versión: ya no basta con estar en "alg
 3. **Ventana — DECIDIDO (punto C):** ventana deslizante de 500ms–1s, confirmada por el autor como "más que suficiente". Valor concreto a implementar: 750ms (punto medio del rango), ajustable después con datos reales de `tools/plot_session.py`.
 4. **Combinación:** las condiciones (1) y (2) deben cumplirse a la vez (AND), exactamente por el motivo que da el autor: un patrón de pisada plana (pies planos u otra patología) puede activar todos los FSR a la vez sin que el usuario esté parado, y ahí el giroscopio sigue mostrando el movimiento real de la marcha.
 5. **Disparo manual:** además del automático, un comando BLE nuevo (mismo patrón que los comandos OTA en `CHR_CMD`) para que la app pueda forzar el reset bajo petición del usuario.
-
-**Punto A — todavía abierto, desarrollado para que el autor pueda documentarse y responder (ver mensaje de chat correspondiente para la versión completa):** la pregunta de fondo es qué calcula exactamente el futuro "filtro integrador" cuyo error se va a resetear — estimar solo **orientación** (que se autocorrige continuamente contra gravedad/campo magnético, así que el margen real de mejora vía ZUPT es menor) frente a estimar **posición/desplazamiento del pie** mediante doble integración del acelerómetro (dead-reckoning real, donde el error SÍ crece sin límite y ZUPT es la técnica estándar e imprescindible). Son dos alcances muy distintos en complejidad, utilidad para las métricas de la marcha, y validabilidad frente al gold standard (la posición/desplazamiento necesitaría idealmente un sistema de referencia óptico tipo Vicon, ya señalado como inalcanzable para el presupuesto de este TFG en `gold_standard_referencias.md`). Pendiente de que el autor investigue y responda.
 
 ---
 
@@ -159,7 +166,7 @@ Todas las conexiones ya existentes en la app a la plataforma de la universidad s
 | # | Punto | Estado |
 |---|-------|--------|
 | 1 | Ahorro energético adicional: bajar `min_freq_mhz`, parámetros de conexión BLE por estado (§4.2) | Sin decidir — no rechazadas, solo no abordadas todavía |
-| 2 | Detector ZUPT (§7): señal IMU (giroscopio) y ventana (750ms) ya decididos; falta el alcance del filtro integrador (orientación vs. posición/desplazamiento) | Punto A pendiente de que el autor investigue y responda |
+| 2 | Elección del filtro de orientación (Mahony / Madgwick / Kalman-EKF) para la Opción 1 (§7), y cómo se integra ahí la corrección de bias de giroscopio por inmovilidad | Pendiente de proponer al autor — todavía no planteado |
 | 3 | Verificación de compilación real (`idf.py build`) | No se ha podido hacer: este sandbox no tiene el toolchain de ESP-IDF instalado |
 
-Resueltos en esta ronda: eliminación de `SYS_STATE_IDLE` (§5), gating de sensores a `RUNNING_CONNECTED` (§6), descarte de deep sleep (§4.2).
+Resueltos en esta ronda: eliminación de `SYS_STATE_IDLE` (§5), gating de sensores a `RUNNING_CONNECTED` (§6), descarte de deep sleep (§4.2), decisión Opción 1 vs. Opción 2 para el filtro de orientación/posición (§7).
