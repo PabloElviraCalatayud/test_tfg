@@ -138,7 +138,9 @@ El autor fue explícito en que la decisión se toma **por estos dos motivos, no 
 
 ### 7.1 Filtro de orientación: Mahony + Madgwick en paralelo — **DECIDIDO**
 
-**Decisión.** Se implementan **ambos filtros a la vez**, consumiendo el mismo stream crudo de IMU, para poder comparar sus resultados entre sí y documentar esa comparación en la memoria (no hay gold standard externo disponible — ver `gold_standard_referencias.md` — así que la comparación cruzada Mahony-vs-Madgwick es el método de validación disponible para la Opción 1). No hay un filtro "de producción" y otro "de apoyo": los dos se consideran igual de válidos y se exponen ambos resultados.
+**Decisión.** Se implementan **ambos filtros a la vez**, consumiendo el mismo stream crudo de IMU, para poder comparar sus resultados entre sí y documentar esa comparación en la memoria (no hay gold standard externo disponible — ver `gold_standard_referencias.md` — así que la comparación cruzada Mahony-vs-Madgwick es el método de validación disponible para la Opción 1).
+
+**Uso en la UI — DECIDIDO (ver §7.3).** De cara a la comparación en sí, los dos se consideran igual de válidos. Pero la pantalla de dirección de pisada necesita un único valor de yaw, y ahí sí hay un filtro de producción: **Madgwick alimenta la flecha**, Mahony se queda únicamente como comparación registrada en la memoria, sin consumidor en la UI.
 
 **MARG, no IMU-only — DECIDIDO.** Se usa el magnetómetro (fusión acelerómetro+giroscopo+magnetómetro, MARG) en vez de prescindir de él. Motivo: la pantalla de dirección de pisada (§7.3) necesita **yaw** (rumbo en el plano horizontal), y sin magnetómetro el yaw no tiene ninguna referencia absoluta — es pura integración del giroscopio en Z, sin nada externo contra lo que anclarlo, así que acumula deriva sin límite por mucho que se corrija el bias. Roll/pitch no tienen este problema (se autocorrigen siempre contra la gravedad, con o sin magnetómetro).
 
@@ -164,13 +166,13 @@ Ver `filtrado_senal_sensores.md` §3 para la explicación completa de cómo func
 
 **Importante — sin verificar con el toolchain real**, igual que el resto de cambios de firmware de este documento (ver §1.1).
 
-### 7.3 Pantalla de dirección de pisada — **PROPUESTA, pendiente de cerrar 2 puntos**
+### 7.3 Pantalla de dirección de pisada — **DECIDIDO**
 
-Concepto confirmado por el autor: una línea en pantalla marca la dirección ideal, y una flecha superpuesta indica la desviación en tiempo real respecto a esa línea.
+Concepto del autor: una línea en pantalla marca la dirección ideal, y una flecha superpuesta indica la desviación en tiempo real respecto a esa línea.
 
-**Pendiente de decidir antes de implementar:**
-1. **Qué filtro alimenta la flecha.** Mahony y Madgwick corren en paralelo (§7.1) para comparar sus resultados en la memoria, pero la pantalla necesita un único valor de yaw en cada instante — ¿uno de los dos como fuente de la UI (¿cuál?), o una combinación/promedio de ambos?
-2. **Cómo se fija la "dirección ideal".** Candidatos: (a) automática, al entrar en `RUNNING_CONNECTED`/empezar a andar, el yaw del primer instante se fija como referencia; (b) manual, un botón "fijar dirección" en la app que el usuario pulsa cuando ya está orientado como quiere. Afecta directamente a la sesión de calibración del §7.2 (si (a), la calibración y la fijación de referencia podrían ser el mismo paso).
+**Filtro que alimenta la flecha — DECIDIDO.** **Madgwick** es la fuente por defecto de la UI (yaw de Madgwick → ángulo de la flecha). Mahony sigue corriendo en paralelo (§7.1) únicamente para la comparación registrada en la memoria, no alimenta ninguna pantalla.
+
+**Cómo se fija la "dirección ideal" — DECIDIDO.** El autor la describe como "una línea recta" con "el eje por el que se avanza fijo": la referencia se captura **una sola vez** y se queda fija durante toda la sesión, no se re-ancla sola. Se fija en el instante en que termina la calibración inicial del §7.2 (`CAL_CMD_END`): en ese momento el usuario ya está quieto y orientado hacia donde quiere empezar a andar (es el mismo gesto que ya pide la calibración de bias), así que se captura el yaw de Madgwick justo ahí como referencia — calibración de bias y fijación de la dirección ideal son, en la práctica, un único paso de usuario. La flecha en pantalla muestra, en todo momento, `yaw_actual(Madgwick) − yaw_referencia`.
 
 ---
 
@@ -205,8 +207,7 @@ Todas las conexiones ya existentes en la app a la plataforma de la universidad s
 | # | Punto | Estado |
 |---|-------|--------|
 | 1 | Ahorro energético adicional: parámetros de conexión BLE por estado (§4.2) | Sin decidir — no rechazada, solo no abordada todavía |
-| 2 | Pantalla de dirección de pisada (§7.3): qué filtro (Mahony/Madgwick/combinación) alimenta la flecha | Pendiente de que el autor elija |
-| 3 | Pantalla de dirección de pisada (§7.3): cómo se fija la "dirección ideal" (automática vs. botón manual) | Pendiente de que el autor elija |
-| 4 | Verificación de compilación real (`idf.py build`) | Pendiente de que el autor la ejecute en su entorno (este sandbox no tiene el toolchain de ESP-IDF instalado) |
+| 2 | Verificación de compilación real (`idf.py build`) | Pendiente de que el autor la ejecute en su entorno (este sandbox no tiene el toolchain de ESP-IDF instalado) |
+| 3 | Implementación del módulo Dart (filtros, estimador de bias, flujo de calibración, pantalla de flecha) | En curso |
 
-Resueltos en esta ronda: calibración inicial de bias completa (§7.2) — guardado en la app, protocolo BLE `CAL_CMD_START`/`CAL_CMD_END` implementado en `calibration_manager`, `ble_transport` ahora soporta varios handlers de comando (`das_ble_register_cmd_handler`). Rondas anteriores: filtro de orientación — Mahony + Madgwick en paralelo, MARG con magnetómetro, estimador de bias compartido (§7.1); `SYS_STATE_CALIBRATING` añadido a la máquina de estados (§5); DFS por estado implementado (§4.2); `CONFIG_USJ_ENABLE_USB_SERIAL_JTAG` confirmado sin tocar (§4.2); comando BLE de reset manual descartado, el reset del §7 se hace íntegramente en la app.
+Resueltos en esta ronda: pantalla de dirección de pisada completa (§7.3) — Madgwick alimenta la flecha, Mahony solo para comparación; dirección ideal fijada una vez, en el instante en que termina la calibración de bias (mismo gesto de usuario). Rondas anteriores: calibración inicial de bias (§7.2) — guardado en la app, protocolo BLE `CAL_CMD_START`/`CAL_CMD_END`; filtro de orientación — Mahony + Madgwick en paralelo, MARG con magnetómetro, estimador de bias compartido (§7.1); `SYS_STATE_CALIBRATING` añadido a la máquina de estados (§5); DFS por estado implementado (§4.2); comando BLE de reset manual descartado, el reset del §7 se hace íntegramente en la app.
