@@ -19,6 +19,7 @@ static const char *state_name(system_state_t s) {
     case SYS_STATE_RUNNING_CONNECTING:    return "RUNNING_CONNECTING";
     case SYS_STATE_RUNNING_CONNECTED:     return "RUNNING_CONNECTED";
     case SYS_STATE_RUNNING_DISCONNECTED:  return "RUNNING_DISCONNECTED";
+    case SYS_STATE_CALIBRATING:           return "CALIBRATING";
     case SYS_STATE_OTA:                   return "OTA";
     case SYS_STATE_ERROR:                 return "ERROR";
     default:                              return "UNKNOWN";

@@ -17,6 +17,11 @@ typedef enum {
   SYS_STATE_RUNNING_CONNECTING,   /* handshake BLE en curso (transicion breve)   */
   SYS_STATE_RUNNING_CONNECTED,    /* BLE conectado, sensores ON, enviando datos  */
   SYS_STATE_RUNNING_DISCONNECTED, /* perdio el enlace BLE, sensores OFF de nuevo */
+  SYS_STATE_CALIBRATING,          /* calibracion de bias de IMU, sensores ON --
+                                      ver documentacion/
+                                      especificacion_tecnica_decisiones_diseno.md
+                                      §7; disparo/logica de entrada-salida
+                                      todavia pendiente de cerrar con el autor  */
   SYS_STATE_OTA,                  /* recibiendo firmware nuevo                   */
   SYS_STATE_ERROR
 } system_state_t;

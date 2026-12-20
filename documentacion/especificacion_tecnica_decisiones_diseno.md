@@ -4,7 +4,7 @@
 >
 > Las decisiones aquí marcadas como **DECIDIDO** han sido confirmadas explícitamente por el autor del TFG. Las marcadas como **PROPUESTA — pendiente de aprobación** son propuestas mías a la espera de confirmación explícita antes de implementarse; no se debe asumir que son definitivas. El diseño físico de la PCB queda fuera de este documento: se fabrica en laboratorio por el autor y no es una decisión que me corresponda.
 
-Última actualización: 19 dic 2026, tras la decisión Opción 1 vs. Opción 2 para el filtro de orientación/posición (§7).
+Última actualización: 20 dic 2026, tras decidir el filtro de orientación (Mahony+Madgwick, MARG), la calibración inicial y el ahorro energético por estado (§4.2, §7).
 
 ---
 
@@ -71,8 +71,9 @@ Investigadas a petición explícita del autor. Fuentes: documentación oficial d
 
 **Aprobado e implementado:**
 
-4. **Apagar periféricos no usados.** Confirmado por lectura del código: el ADC interno propio del ESP32-S3 (distinto de los ADS1115 externos) nunca se usa en el firmware, no hace falta tocar nada. Desactivada en `sdkconfig` la consola secundaria por USB-Serial-JTAG (`CONFIG_ESP_CONSOLE_SECONDARY_NONE=y` en vez de `CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG`) — la UART0 primaria ya basta para depuración, mantener el espejo por USB-Serial-JTAG solo mantenía el periférico activo sin necesidad. **No** se tocó `CONFIG_USJ_ENABLE_USB_SERIAL_JTAG` (el enable del driver a más bajo nivel): puede seguir haciendo falta para flashear/monitorizar por el puerto USB nativo del ESP32-S3 y no tengo forma de validarlo sin el hardware delante — si quieres que también se desactive dime cómo flasheas/monitorizas normalmente la placa.
-5. **Sensores (IMU/ADC) apagados fuera de una conexión BLE activa.** No es solo "apagar lo no usado" en sentido estricto, sino una extensión del mismo principio: `sensor_manager` ahora arranca `imu_task`/`adc_task` únicamente al entrar en `RUNNING_CONNECTED` y las para en cualquier otro estado salvo `OTA` (ver §6) — mientras el dispositivo solo anuncia BLE o ha perdido la conexión, el único periférico activo es el radio BLE. No hace falta un estado `IDLE` separado para esto (ver §5): el gating ya es automático según si hay o no conexión real.
+4. **Apagar periféricos no usados.** Confirmado por lectura del código: el ADC interno propio del ESP32-S3 (distinto de los ADS1115 externos) nunca se usa en el firmware, no hace falta tocar nada. Desactivada en `sdkconfig` la consola secundaria por USB-Serial-JTAG (`CONFIG_ESP_CONSOLE_SECONDARY_NONE=y` en vez de `CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG`) — la UART0 primaria ya basta para depuración, mantener el espejo por USB-Serial-JTAG solo mantenía el periférico activo sin necesidad. **`CONFIG_USJ_ENABLE_USB_SERIAL_JTAG` (el enable del driver a más bajo nivel) se deja intacto, decisión cerrada**: el autor confirma que la placa no tiene chip puente UART-USB separado — el flasheo/monitorización (`idf.py monitor`) va por el puerto USB nativo del ESP32-S3, que depende de este driver. Desactivarlo dejaría la placa sin forma de flashear/monitorizar.
+5. **Sensores (IMU/ADC) apagados fuera de una conexión BLE activa.** No es solo "apagar lo no usado" en sentido estricto, sino una extensión del mismo principio: `sensor_manager` ahora arranca `imu_task`/`adc_task` únicamente al entrar en `RUNNING_CONNECTED` y las para en cualquier otro estado salvo `OTA`/`CALIBRATING` (ver §6 y §7.2) — mientras el dispositivo solo anuncia BLE o ha perdido la conexión, el único periférico activo es el radio BLE. No hace falta un estado `IDLE` separado para esto (ver §5): el gating ya es automático según si hay o no conexión real.
+6. **DFS (`min_freq_mhz`) distinto por estado.** Implementado en `main.c` (`on_state_change_pm`, registrado vía `system_state_register_cb`): suelo de **40MHz en `RUNNING_ADVERTISING`** (sin sensores, sin conexión — la CPU está genuinamente ociosa entre eventos de advertising, sin ningún plazo que arriesgar) y **80MHz en el resto de estados** (`RUNNING_CONNECTED`, `CALIBRATING`, `OTA`...). No se bajó el suelo también en `RUNNING_CONNECTED` porque ahí la CPU rara vez está realmente ociosa (sensores + despacho a 120Hz la mantienen cerca de `max_freq_mhz` de todas formas vía DFS), así que el ahorro real sería mínimo frente al riesgo de incumplir el tick de 8.33ms o el timing de NimBLE.
 
 **Descartado — decisión cerrada:**
 
@@ -80,10 +81,9 @@ Investigadas a petición explícita del autor. Fuentes: documentación oficial d
 
 **Sin decidir todavía (no rechazadas, solo no abordadas):**
 
-1. Bajar `min_freq_mhz` por debajo de 80MHz (p. ej. 40MHz) — riesgo bajo de latencia de interrupción adicional, a validar con una prueba de estabilidad BLE a 120Hz.
-2. Parámetros de conexión BLE (connection interval/latency) distintos en `RUNNING_ADVERTISING`/`RUNNING_DISCONNECTED` vs. `RUNNING_CONNECTED` — sin margen de ahorro durante una sesión activa a 120Hz (ya exige intervalo corto y latency≈0), solo podría aplicar antes/después de una sesión; no toca durante la propia conexión de datos.
+1. Parámetros de conexión BLE (connection interval/latency) distintos en `RUNNING_ADVERTISING`/`RUNNING_DISCONNECTED` vs. `RUNNING_CONNECTED` — sin margen de ahorro durante una sesión activa a 120Hz (ya exige intervalo corto y latency≈0), solo podría aplicar antes/después de una sesión; no toca durante la propia conexión de datos.
 
-Dime si quieres que implemente alguna de estas dos o las dejamos aparcadas por ahora.
+Dime si quieres que lo implemente o lo dejamos aparcado por ahora.
 
 ---
 
@@ -97,17 +97,20 @@ SYS_STATE_RUNNING_ADVERTISING     // estado base: anunciando BLE, sensores OFF
 SYS_STATE_RUNNING_CONNECTING      // handshake BLE en curso (transición breve)
 SYS_STATE_RUNNING_CONNECTED       // BLE conectado, sensores ON, enviando paquetes a 120Hz
 SYS_STATE_RUNNING_DISCONNECTED    // perdió el enlace BLE, sensores OFF de nuevo
+SYS_STATE_CALIBRATING             // calibración de bias de IMU, sensores ON (ver §7.2)
 SYS_STATE_OTA                     // recibiendo firmware nuevo (ya existente)
 SYS_STATE_ERROR                   // ya existente
 ```
 
 Se retiró también `system_state_is_running()` (ya no tiene ningún uso tras este cambio, ver §6).
 
+**Añadido `SYS_STATE_CALIBRATING`** a petición del autor (ver §7.2): solo se entra desde `RUNNING_CONNECTED` y los sensores se mantienen encendidos en este estado (tratado igual que `OTA` en el gating de §6) — el disparador BLE concreto que entra/sale de este estado todavía está pendiente de cerrar.
+
 ---
 
 ## 6. Orquestación de tareas de sensores — **DECIDIDO E IMPLEMENTADO** (revisado)
 
-Cambio de criterio respecto a la primera versión: ya no basta con estar en "algún `RUNNING_*`" para que los sensores muestreen. **Los sensores (IMU/ADC, I2C) solo están activos con BLE realmente conectado** — mientras el sistema solo anuncia (`RUNNING_ADVERTISING`) o ha perdido la conexión (`RUNNING_DISCONNECTED`), el único periférico activo es el radio BLE, el resto se mantiene apagado. `sensor_manager` registra un callback con `system_state_register_cb`: crea `imu_task`/`adc_task` (`sensor_manager_start()`) solo al entrar en `RUNNING_CONNECTED`, y las destruye de forma ordenada (`sensor_manager_stop()`) al entrar en cualquier otro estado salvo `OTA`. "Ordenada" en la práctica: cada tarea comprueba un flag al principio de su propia iteración (nunca a mitad de una transacción I2C) y se auto-elimina (`vTaskDelete(NULL)`) señalizando un semáforo contador que `sensor_manager_stop()` espera antes de devolver el control — así nunca hay dos tareas pisándose en el mismo bus I2C ni una tarea muerta a medio escribir un registro del ADS1115. `console_task` queda fuera de este ciclo (no toca hardware, solo lee el frame compartido y hace log) y sigue siempre activa. `OTA` sigue siendo la única excepción que no para el muestreo (solo pausa el envío de paquetes, ver `app_task` en `main.c`).
+Cambio de criterio respecto a la primera versión: ya no basta con estar en "algún `RUNNING_*`" para que los sensores muestreen. **Los sensores (IMU/ADC, I2C) solo están activos con BLE realmente conectado** — mientras el sistema solo anuncia (`RUNNING_ADVERTISING`) o ha perdido la conexión (`RUNNING_DISCONNECTED`), el único periférico activo es el radio BLE, el resto se mantiene apagado. `sensor_manager` registra un callback con `system_state_register_cb`: crea `imu_task`/`adc_task` (`sensor_manager_start()`) solo al entrar en `RUNNING_CONNECTED`, y las destruye de forma ordenada (`sensor_manager_stop()`) al entrar en cualquier otro estado salvo `OTA`. "Ordenada" en la práctica: cada tarea comprueba un flag al principio de su propia iteración (nunca a mitad de una transacción I2C) y se auto-elimina (`vTaskDelete(NULL)`) señalizando un semáforo contador que `sensor_manager_stop()` espera antes de devolver el control — así nunca hay dos tareas pisándose en el mismo bus I2C ni una tarea muerta a medio escribir un registro del ADS1115. `console_task` queda fuera de este ciclo (no toca hardware, solo lee el frame compartido y hace log) y sigue siempre activa. `OTA` y `CALIBRATING` (ver §7.2) son las excepciones que no paran el muestreo: `OTA` solo pausa el envío de paquetes (ver `app_task` en `main.c`), `CALIBRATING` necesita el IMU encendido para poder medir el bias y, además, `app_task` sigue construyendo y enviando paquetes en ese estado (la app necesita el stream crudo del IMU durante la calibración).
 
 ---
 
@@ -131,7 +134,33 @@ El autor fue explícito en que la decisión se toma **por estos dos motivos, no 
 2. **IMU — DECIDIDO (punto B):** el criterio IMU se basa en el **giroscopio**, no en el acelerómetro, siguiendo la literatura ZUPT tal y como pide el autor ("siempre vamos a respetar la literatura como forma de justificar las decisiones"). Referencia: Skog, I., Handel, P., Nilsson, J.-O., Rantakokko, J. (2010), *"Zero-Velocity Detection—An Algorithm Evaluation"*, IEEE Transactions on Biomedical Engineering — compara los detectores ZUPT estándar y confirma que el umbral sobre la magnitud/energía de la velocidad angular del giroscopio (el detector "Angular Rate Energy") es más fiable que el acelerómetro para declarar velocidad cero, precisamente porque el acelerómetro en reposo nunca llega a "cero" (sigue viendo 1g de gravedad repartido según la orientación), mientras que un pie realmente parado sí debe dar una velocidad angular cercana a 0 en los 3 ejes. El acelerómetro se mantiene como señal de apoyo, no sustituto.
 3. **Ventana — DECIDIDO (punto C):** ventana deslizante de 500ms–1s, confirmada por el autor como "más que suficiente". Valor concreto a implementar: 750ms (punto medio del rango), ajustable después con datos reales de `tools/plot_session.py`.
 4. **Combinación:** las condiciones (1) y (2) deben cumplirse a la vez (AND), exactamente por el motivo que da el autor: un patrón de pisada plana (pies planos u otra patología) puede activar todos los FSR a la vez sin que el usuario esté parado, y ahí el giroscopio sigue mostrando el movimiento real de la marcha.
-5. **Disparo manual:** además del automático, un comando BLE nuevo (mismo patrón que los comandos OTA en `CHR_CMD`) para que la app pueda forzar el reset bajo petición del usuario.
+5. **Disparo manual — DESCARTADO como comando BLE, decisión cerrada.** La propuesta inicial era un comando BLE nuevo (mismo patrón que los comandos OTA en `CHR_CMD`) para que la app forzase el reset en el firmware. Ya no tiene sentido: con la Opción 1 (arriba) el firmware no acumula nada que resetear — toda la integración vive en la app, que ya recibe FSR + IMU crudos. El detector de inmovilidad y el reset se implementan **enteramente en la app**; el "disparo manual" es solo un botón en la UI que llama a un método local, sin ningún mensaje BLE nuevo.
+
+### 7.1 Filtro de orientación: Mahony + Madgwick en paralelo — **DECIDIDO**
+
+**Decisión.** Se implementan **ambos filtros a la vez**, consumiendo el mismo stream crudo de IMU, para poder comparar sus resultados entre sí y documentar esa comparación en la memoria (no hay gold standard externo disponible — ver `gold_standard_referencias.md` — así que la comparación cruzada Mahony-vs-Madgwick es el método de validación disponible para la Opción 1). No hay un filtro "de producción" y otro "de apoyo": los dos se consideran igual de válidos y se exponen ambos resultados.
+
+**MARG, no IMU-only — DECIDIDO.** Se usa el magnetómetro (fusión acelerómetro+giroscopo+magnetómetro, MARG) en vez de prescindir de él. Motivo: la pantalla de dirección de pisada (§7.3) necesita **yaw** (rumbo en el plano horizontal), y sin magnetómetro el yaw no tiene ninguna referencia absoluta — es pura integración del giroscopio en Z, sin nada externo contra lo que anclarlo, así que acumula deriva sin límite por mucho que se corrija el bias. Roll/pitch no tienen este problema (se autocorrigen siempre contra la gravedad, con o sin magnetómetro).
+
+**Limitación aceptada como riesgo conocido.** El propio `filtrado_senal_sensores.md` (§3) señala que el magnetómetro es sensible a interferencia ferromagnética/eléctrica cercana — relevante aquí porque vive en la misma plantilla que su propia electrónica. Se acepta este riesgo porque se prioriza tener rumbo para la función de detección de desviación de pisada; si en pruebas reales la interferencia resulta significativa, se reevaluará (posible mitigación futura: calibración de hard/soft-iron, o degradar a yaw relativo-por-sesión si la interferencia es inasumible).
+
+**Enganche con el detector de inmovilidad — estimador de bias compartido, DECIDIDO.** En vez de añadir un estado de bias ad-hoc a Madgwick (que en su formulación original no lo tiene, a diferencia del término integral `Ki` de Mahony), se implementa **un único estimador de bias de giroscopio**, alimentado por el detector de inmovilidad de este §7: al confirmarse quietud durante la ventana de 750ms, se captura el valor medio del giroscopo en ese instante como bias, y ese bias se resta de la señal cruda del giroscopio **antes** de dársela a cualquiera de los dos filtros. Así ambos se benefician por igual del mismo mecanismo, sin ventaja artificial de uno sobre otro de cara a la comparación, y cada filtro se queda fiel a su formulación original citable:
+- Mahony: R. Mahony, T. Hamel, J.-M. Pflimlin, *"Nonlinear Complementary Filters on the Special Orthogonal Group,"* IEEE Transactions on Automatic Control, vol. 53, no. 5, pp. 1203–1218, junio 2008. DOI: 10.1109/TAC.2008.923738.
+- Madgwick: S.O.H. Madgwick, A.J.L. Harrison, R. Vaidyanathan, *"Estimation of IMU and MARG orientation using a gradient descent algorithm,"* 2011 IEEE International Conference on Rehabilitation Robotics (ICORR), Zúrich, 2011, pp. 1–7. DOI: 10.1109/ICORR.2011.5975346 (revisada por pares; el informe interno de 2010 se usa solo como apoyo de derivación).
+
+Ver `filtrado_senal_sensores.md` §3 para la explicación completa de cómo funciona cada filtro.
+
+### 7.2 Calibración inicial de bias — **PARCIALMENTE DECIDIDO**
+
+**Decidido:** la primera vez que se usa el dispositivo, o cuando el usuario pulsa un botón "Calibrar" en la app en cualquier momento posterior, se le pide que mantenga el pie quieto mientras se mide el bias del giroscopio (mismo principio que el estimador de bias de §7.1, pero como paso explícito guiado por UI en vez de esperar a que el detector automático dispare durante la marcha). Se añade un nuevo estado a la máquina de estados del firmware, `SYS_STATE_CALIBRATING` (§5): se entra solo desde `RUNNING_CONNECTED`, los sensores se mantienen encendidos y `app_task` sigue enviando paquetes con el IMU crudo (ver §6) para que la app pueda medir.
+
+**Pendiente de cerrar antes de implementar:**
+- **Disparo/protocolo BLE concreto** para entrar/salir de `CALIBRATING` (un comando nuevo, patrón OTA — a diferencia del punto 5 de arriba, aquí SÍ hace falta que el firmware se entere, porque el estado vive en el firmware).
+- **Dónde se guarda el resultado de la calibración** (el bias medido + si el dispositivo ya ha sido calibrado alguna vez): en la app (perfil de usuario, más simple, pero se pierde si se reinstala la app o cambia de móvil) vs. en la NVS del propio ESP32-S3 (sobrevive a cambios de teléfono/reinstalación de la app, más robusto dado que las plantillas son un dispositivo físico que puede emparejarse con distintos móviles — pero añade lectura/escritura de NVS en firmware y una característica BLE nueva para exponer el flag "calibrado: sí/no"). Pendiente de que el autor elija una de las dos.
+
+### 7.3 Pantalla de dirección de pisada — **PROPUESTA, pendiente de diseño de implementación**
+
+A petición del autor: la orientación calculada (§7.1) alimenta una pantalla nueva de la app que muestra, mediante una flecha, hacia dónde se dirige la pisada, para poder detectar desviaciones. Diseño de implementación (qué filtro de los dos alimenta la flecha si solo se muestra una, cómo se visualiza la desviación respecto a una referencia, etc.) todavía no propuesto — pendiente de abordar junto con la implementación del filtro de orientación.
 
 ---
 
@@ -165,8 +194,9 @@ Todas las conexiones ya existentes en la app a la plataforma de la universidad s
 
 | # | Punto | Estado |
 |---|-------|--------|
-| 1 | Ahorro energético adicional: bajar `min_freq_mhz`, parámetros de conexión BLE por estado (§4.2) | Sin decidir — no rechazadas, solo no abordadas todavía |
-| 2 | Elección del filtro de orientación (Mahony / Madgwick / Kalman-EKF) para la Opción 1 (§7), y cómo se integra ahí la corrección de bias de giroscopio por inmovilidad | Pendiente de proponer al autor — todavía no planteado |
-| 3 | Verificación de compilación real (`idf.py build`) | No se ha podido hacer: este sandbox no tiene el toolchain de ESP-IDF instalado |
+| 1 | Ahorro energético adicional: parámetros de conexión BLE por estado (§4.2) | Sin decidir — no rechazada, solo no abordada todavía |
+| 2 | Calibración inicial (§7.2): protocolo BLE concreto para `CALIBRATING`, y dónde se guarda el resultado (app vs. NVS del ESP32-S3) | Pendiente de que el autor elija — planteado, sin cerrar |
+| 3 | Pantalla de dirección de pisada (§7.3): diseño de implementación de la flecha | Pendiente de proponer al autor — todavía no planteado |
+| 4 | Verificación de compilación real (`idf.py build`) | Pendiente de que el autor la ejecute en su entorno (este sandbox no tiene el toolchain de ESP-IDF instalado) |
 
-Resueltos en esta ronda: eliminación de `SYS_STATE_IDLE` (§5), gating de sensores a `RUNNING_CONNECTED` (§6), descarte de deep sleep (§4.2), decisión Opción 1 vs. Opción 2 para el filtro de orientación/posición (§7).
+Resueltos en esta ronda: elección de filtro de orientación — Mahony + Madgwick en paralelo, MARG con magnetómetro, estimador de bias compartido (§7.1); `SYS_STATE_CALIBRATING` añadido a la máquina de estados (§5); DFS por estado implementado, 40MHz en `RUNNING_ADVERTISING` / 80MHz en el resto (§4.2); `CONFIG_USJ_ENABLE_USB_SERIAL_JTAG` confirmado sin tocar (§4.2); comando BLE de reset manual descartado, el reset del §7 se hace íntegramente en la app.

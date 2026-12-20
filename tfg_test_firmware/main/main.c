@@ -4,6 +4,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "esp_err.h"
 #include "esp_log.h"
 #include "esp_pm.h"
 #include "esp_timer.h"
@@ -129,8 +130,13 @@ static void app_task(void *arg) {
       continue;
     }
 
-    if (system_state_get() != SYS_STATE_RUNNING_CONNECTED) {
-      /* Nadie va a recibir el paquete: no merece la pena construirlo. */
+    system_state_t st = system_state_get();
+
+    if (st != SYS_STATE_RUNNING_CONNECTED && st != SYS_STATE_CALIBRATING) {
+      /* Nadie va a recibir el paquete: no merece la pena construirlo.
+       * CALIBRATING tambien envia -- la app necesita el stream crudo del
+       * IMU para medir el bias (ver especificacion_tecnica_decisiones_
+       * diseno.md §7). */
       continue;
     }
 
@@ -236,6 +242,35 @@ static void app_task(void *arg) {
   }
 }
 
+#define PM_MIN_FREQ_MHZ_IDLE       40  /* RUNNING_ADVERTISING: sin sensores, sin conexion */
+#define PM_MIN_FREQ_MHZ_ACTIVE     80  /* resto de estados: deja margen a I2C/BLE/120Hz   */
+
+/*
+ * Ajusta el suelo de la DFS por estado (ver especificacion_tecnica_
+ * decisiones_diseno.md §4.2). En RUNNING_ADVERTISING no hay sensores ni
+ * conexion -- la CPU esta genuinamente ociosa entre eventos de advertising
+ * y puede bajar mas sin arriesgar ningun plazo. En el resto de estados
+ * (RUNNING_CONNECTED con sensores+despacho a 120Hz, CALIBRATING, OTA...)
+ * se mantiene el suelo de 80MHz: el DFS ya sube a max_freq_mhz en cuanto
+ * hay trabajo real, asi que bajar el suelo ahi apenas ahorra y si arriesga
+ * incumplir el tick de 8.33ms o el timing de NimBLE.
+ */
+static void on_state_change_pm(system_state_t new_state) {
+  int min_freq = (new_state == SYS_STATE_RUNNING_ADVERTISING)
+                   ? PM_MIN_FREQ_MHZ_IDLE
+                   : PM_MIN_FREQ_MHZ_ACTIVE;
+
+  esp_err_t err = esp_pm_configure(&(esp_pm_config_t){
+    .max_freq_mhz = 160,
+    .min_freq_mhz = min_freq,
+    .light_sleep_enable = true,
+  });
+
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "esp_pm_configure (min=%dMHz) fallo: %s", min_freq, esp_err_to_name(err));
+  }
+}
+
 void app_main(void) {
   ESP_LOGI(
     TAG,
@@ -243,16 +278,14 @@ void app_main(void) {
   );
 
   /*
-   * DFS + light-sleep automatico: baja la frecuencia de CPU (y entra en
-   * light-sleep) en los huecos de inactividad entre tasks, sin tocar la
-   * frecuencia maxima disponible cuando hay trabajo real. min_freq_mhz=80
-   * deja margen de sobra para el timing de I2C/BLE; se puede bajar mas
-   * (ej. 40) tras validar en campo que no afecta a la estabilidad BLE.
+   * Configuracion inicial de la DFS a 80MHz de suelo (estado seguro antes
+   * de que exista ningun system_state todavia); on_state_change_pm la
+   * reajusta por estado en cuanto arranca la maquina de estados.
    */
   ESP_ERROR_CHECK(
     esp_pm_configure(&(esp_pm_config_t){
       .max_freq_mhz = 160,
-      .min_freq_mhz = 80,
+      .min_freq_mhz = PM_MIN_FREQ_MHZ_ACTIVE,
       .light_sleep_enable = true,
     })
   );
@@ -266,6 +299,7 @@ void app_main(void) {
   esp_log_level_set("NimBLE", ESP_LOG_WARN);
 
   system_state_init();
+  system_state_register_cb(on_state_change_pm);
 
   if (das_ble_init() != ESP_OK) {
 

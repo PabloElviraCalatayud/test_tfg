@@ -430,13 +430,15 @@ static void on_system_state_change(system_state_t new_state) {
    * Los sensores (IMU/ADC, I2C) solo estan activos con BLE realmente
    * conectado. En RUNNING_ADVERTISING (estado base) y en
    * RUNNING_DISCONNECTED el unico periferico que tiene que seguir
-   * funcionando es el radio BLE -- el resto se apaga. OTA es la unica
-   * excepcion: no para el muestreo, solo pausa el envio de paquetes (ver
-   * app_task en main.c).
+   * funcionando es el radio BLE -- el resto se apaga. OTA y CALIBRATING
+   * son la excepcion: no paran el muestreo (CALIBRATING necesita el IMU
+   * encendido para medir el bias; OTA solo pausa el envio de paquetes,
+   * ver app_task en main.c). CALIBRATING solo se entra desde
+   * RUNNING_CONNECTED, donde los sensores ya estan arrancados.
    */
   if (new_state == SYS_STATE_RUNNING_CONNECTED) {
     sensor_manager_start();
-  } else if (new_state != SYS_STATE_OTA) {
+  } else if (new_state != SYS_STATE_OTA && new_state != SYS_STATE_CALIBRATING) {
     sensor_manager_stop();
   }
 }
