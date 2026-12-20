@@ -106,24 +106,65 @@ sino fusionar los tres sensores** en un único filtro de orientación:
 - **Filtro complementario**: el más simple, un único parámetro de
   ajuste (la frecuencia de corte relativa entre acelerómetro y
   giróscopo). Barato de sobra para un ESP32-S3.
-- **Mahony**: una comparación sobre una plataforma robótica encontró que
-  usa menos cómputo que un *Extended Kalman Filter* dando una precisión de
-  orientación similar — los propios autores lo señalan como más adecuado
-  para sistemas embebidos de bajo coste
-  ([pmc.ncbi.nlm.nih.gov/articles/PMC9608764](https://pmc.ncbi.nlm.nih.gov/articles/PMC9608764)).
-- **Madgwick**: el informe original de Madgwick cuantifica el coste en
-  **109 operaciones aritméticas escalares para IMU (acc+gyro) o 277 para
-  MARG (+ magnetómetro)** por actualización, con 1 o 2 parámetros
-  ajustables — de los pocos filtros de esta lista con una cifra de coste
-  computacional real y citable
-  ([informe original de Madgwick](https://courses.cs.washington.edu/courses/cse466/14au/labs/l4/madgwick_internal_report.pdf)).
+- **Mahony — DECIDIDO, se implementa.** Filtro complementario no lineal
+  sobre SO(3)/cuaterniones con realimentación PI: el error entre el
+  vector de referencia medido (gravedad vía acelerómetro, campo
+  magnético vía magnetómetro) y el predicho por la orientación estimada
+  se inyecta con una ganancia proporcional `Kp` sobre la velocidad
+  angular, y con una ganancia integral `Ki` que estima de forma continua
+  el *bias* del giróscopo. Referencia primaria: R. Mahony, T. Hamel,
+  J.-M. Pflimlin, *"Nonlinear Complementary Filters on the Special
+  Orthogonal Group,"* IEEE Transactions on Automatic Control, vol. 53,
+  no. 5, pp. 1203–1218, junio 2008, DOI:
+  [10.1109/TAC.2008.923738](https://doi.org/10.1109/TAC.2008.923738).
+  Comparativa aplicada (plataforma robótica, no este TFG): Mei Liu,
+  Yuanli Cai, Lihao Zhang, Yiqun Wang, *"Attitude Estimation Algorithm
+  of Portable Mobile Robot Based on Complementary Filter,"*
+  Micromachines, vol. 12, no. 11, art. 1373, 2021, DOI:
+  [10.3390/mi12111373](https://doi.org/10.3390/mi12111373) (PMC8623241)
+  — encuentran que Mahony usa menos cómputo que un *Extended Kalman
+  Filter* con precisión de orientación similar, y lo señalan como más
+  adecuado para sistemas embebidos de bajo coste. *(Corrección: este
+  hallazgo estaba citado antes con el PMC ID equivocado, PMC9608764,
+  que corresponde a otro trabajo (Kusaka & Tanaka) no relacionado con
+  esta comparación — corregido a PMC8623241.)*
+- **Madgwick — DECIDIDO, se implementa.** Plantea la orientación como un
+  problema de optimización: un paso de descenso de gradiente por muestra
+  que minimiza el error entre los vectores de referencia medidos y los
+  predichos por el cuaternión actual, usando un jacobiano analítico
+  exacto y una única ganancia ajustable `β`. El informe original
+  cuantifica el coste en **109 operaciones aritméticas escalares para
+  IMU (acc+gyro) o 277 para MARG (+ magnetómetro)** por actualización —
+  de los pocos filtros de esta lista con una cifra de coste
+  computacional real y citable. Referencia principal (revisada por
+  pares): S.O.H. Madgwick, A.J.L. Harrison, R. Vaidyanathan, *"Estimation
+  of IMU and MARG orientation using a gradient descent algorithm,"* 2011
+  IEEE International Conference on Rehabilitation Robotics (ICORR),
+  Zúrich, 2011, pp. 1–7, DOI:
+  [10.1109/ICORR.2011.5975346](https://doi.org/10.1109/ICORR.2011.5975346).
+  Referencia complementaria (derivación algebraica completa y la cifra
+  de coste): S.O.H. Madgwick, *"An efficient orientation filter for
+  inertial and inertial/magnetic sensor arrays,"* informe técnico
+  interno, University of Bristol / x-io Technologies, 2010
+  ([informe original de Madgwick](https://courses.cs.washington.edu/courses/cse466/14au/labs/l4/madgwick_internal_report.pdf))
+  — no revisado por pares, úsese solo como apoyo del anterior.
 - **Kalman (EKF/UKF)**: teóricamente óptimo bajo ruido gaussiano, pero el
   vector de estado y la linealización lo hacen el más pesado de
-  implementar y ajustar. Un estudio que comparó los cuatro contra una
-  referencia robótica encontró a Kalman con mejor precisión, pero Madgwick
-  y Mahony solo 0.4° peor de media (error medio global 3.4°) — es decir,
-  la diferencia de precisión es pequeña frente a la diferencia de coste
-  ([pmc.ncbi.nlm.nih.gov/articles/PMC8069451](https://pmc.ncbi.nlm.nih.gov/articles/PMC8069451)).
+  implementar y ajustar. Descartado por tiempo/complejidad de ajuste, no
+  por precisión (ver §7 del documento de decisiones de diseño). **Nota de
+  fiabilidad de la cita:** se había anotado aquí que "un estudio que
+  comparó los cuatro filtros contra una referencia robótica encontró a
+  Kalman con mejor precisión, pero Madgwick y Mahony solo 0.4° peor de
+  media (error medio global 3.4°)", atribuido a
+  [pmc.ncbi.nlm.nih.gov/articles/PMC8069451](https://pmc.ncbi.nlm.nih.gov/articles/PMC8069451).
+  Al verificar la fuente, esa cifra concreta parece ser un resultado que
+  PMC8069451 **cita de otro estudio** (su referencia [15]), no un
+  resultado experimental propio de PMC8069451 — no he podido confirmar
+  cuál es ese estudio original. **No usar esta cifra en la memoria sin
+  verificar antes su fuente primaria real** (localizar la referencia
+  [15] dentro del texto completo de PMC8069451). Mientras tanto, apóyate
+  en las referencias primarias de Mahony (2008) y Madgwick (2011), que sí
+  están verificadas.
 
 No encontré cifras de ciclos de reloj específicas para Xtensa/ESP32-S3 en
 esta búsqueda — si esto se acaba decidiendo, habría que medirlo
@@ -135,9 +176,14 @@ Si tuviera que priorizar los tres, el IMU es donde el filtrado deja de ser
 opcional de verdad: sin fusión de sensores, `roll`/`pitch`/`yaw` calculados
 sobre gyro crudo con integración simple van a derivar de forma visible en
 cuestión de segundos — eso no es "ruido fino", es un error que se acumula.
-Mahony o un complementario simple son baratos de sobra para este ESP32-S3
-y ya resuelven la mayor parte del problema sin el coste de ajuste de un
-Kalman. Los termistores probablemente no necesiten nada más que un
+*(Actualización posterior a esta lectura inicial: el filtrado vive
+finalmente en la app Flutter, no en el ESP32-S3 — ver §2 de
+`especificacion_tecnica_decisiones_diseno.md` — y se implementan ambos,
+Mahony y Madgwick, en vez de elegir uno solo. El coste computacional ya
+no es el criterio decisivo, al correr en el móvil y no en el ESP32-S3.)*
+Mahony o Madgwick son baratos de sobra en cualquier caso y ya resuelven
+la mayor parte del problema sin el coste de ajuste de un Kalman. Los
+termistores probablemente no necesiten nada más que un
 promediado trivial, dado que el propio sensor ya hace de paso bajo. Los
 FSR son el caso menos claro: no hay evidencia de que el ruido actual sea
 un problema real hasta que no se mire una grabación de
