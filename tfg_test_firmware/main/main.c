@@ -12,6 +12,7 @@
 #include "system_state.h"
 #include "ble_transport.h"
 #include "ota_manager.h"
+#include "calibration_manager.h"
 #include "packet_builder.h"
 
 #define USE_REAL_SENSORS 1
@@ -316,6 +317,16 @@ void app_main(void) {
     ESP_LOGE(
       TAG,
       "OTA init failed"
+    );
+
+    return;
+  }
+
+  if (calibration_manager_init() != ESP_OK) {
+
+    ESP_LOGE(
+      TAG,
+      "Calibration manager init failed"
     );
 
     return;

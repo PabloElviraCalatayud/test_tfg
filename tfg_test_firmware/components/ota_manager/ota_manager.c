@@ -35,9 +35,19 @@ static void send_ack(uint8_t cmd, uint8_t status) {
 }
 
 /* BLE handler */
-static void ota_ble_cmd_handler(const uint8_t *data, uint16_t len) {
+static bool ota_ble_cmd_handler(const uint8_t *data, uint16_t len) {
 
-  if (!data || len == 0 || !s_queue) return;
+  if (!data || len == 0 || !s_queue) return false;
+
+  switch (data[0]) {
+    case OTA_CMD_START:
+    case OTA_CMD_DATA:
+    case OTA_CMD_END:
+    case OTA_CMD_ABORT:
+      break;
+    default:
+      return false; /* no es un opcode de OTA, que lo pruebe otro handler */
+  }
 
   ota_msg_t msg = {0};
 
@@ -53,6 +63,7 @@ static void ota_ble_cmd_handler(const uint8_t *data, uint16_t len) {
   }
 
   xQueueSend(s_queue, &msg, 0);
+  return true;
 }
 
 /* OTA TASK */
@@ -172,7 +183,7 @@ esp_err_t ota_manager_init(void) {
   s_queue = xQueueCreate(4, sizeof(ota_msg_t));
   if (!s_queue) return ESP_ERR_NO_MEM;
 
-  das_ble_set_cmd_handler(ota_ble_cmd_handler);
+  das_ble_register_cmd_handler(ota_ble_cmd_handler);
 
   xTaskCreate(ota_task, "ota_task", 8192, NULL, 8, NULL);
 

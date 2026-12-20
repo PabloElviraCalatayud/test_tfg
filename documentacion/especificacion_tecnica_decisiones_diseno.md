@@ -150,17 +150,27 @@ El autor fue explícito en que la decisión se toma **por estos dos motivos, no 
 
 Ver `filtrado_senal_sensores.md` §3 para la explicación completa de cómo funciona cada filtro.
 
-### 7.2 Calibración inicial de bias — **PARCIALMENTE DECIDIDO**
+### 7.2 Calibración inicial de bias — **DECIDIDO E IMPLEMENTADO (firmware)**
 
-**Decidido:** la primera vez que se usa el dispositivo, o cuando el usuario pulsa un botón "Calibrar" en la app en cualquier momento posterior, se le pide que mantenga el pie quieto mientras se mide el bias del giroscopio (mismo principio que el estimador de bias de §7.1, pero como paso explícito guiado por UI en vez de esperar a que el detector automático dispare durante la marcha). Se añade un nuevo estado a la máquina de estados del firmware, `SYS_STATE_CALIBRATING` (§5): se entra solo desde `RUNNING_CONNECTED`, los sensores se mantienen encendidos y `app_task` sigue enviando paquetes con el IMU crudo (ver §6) para que la app pueda medir.
+**Decisión.** La primera vez que se usa el dispositivo, o cuando el usuario pulsa un botón "Calibrar" en la app en cualquier momento posterior, se le pide que mantenga el pie quieto mientras se mide el bias del giroscopio (mismo principio que el estimador de bias de §7.1, pero como paso explícito guiado por UI en vez de esperar a que el detector automático dispare durante la marcha). Se añade `SYS_STATE_CALIBRATING` a la máquina de estados del firmware (§5): se entra solo desde `RUNNING_CONNECTED`, los sensores se mantienen encendidos y `app_task` sigue enviando paquetes con el IMU crudo (§6) para que la app pueda medir.
 
-**Pendiente de cerrar antes de implementar:**
-- **Disparo/protocolo BLE concreto** para entrar/salir de `CALIBRATING` (un comando nuevo, patrón OTA — a diferencia del punto 5 de arriba, aquí SÍ hace falta que el firmware se entere, porque el estado vive en el firmware).
-- **Dónde se guarda el resultado de la calibración** (el bias medido + si el dispositivo ya ha sido calibrado alguna vez): en la app (perfil de usuario, más simple, pero se pierde si se reinstala la app o cambia de móvil) vs. en la NVS del propio ESP32-S3 (sobrevive a cambios de teléfono/reinstalación de la app, más robusto dado que las plantillas son un dispositivo físico que puede emparejarse con distintos móviles — pero añade lectura/escritura de NVS en firmware y una característica BLE nueva para exponer el flag "calibrado: sí/no"). Pendiente de que el autor elija una de las dos.
+**El resultado de la calibración (bias medido + si el dispositivo ya se ha calibrado alguna vez) se guarda en la app** — decisión del autor: más simple que persistirlo en la NVS del ESP32-S3, a cambio de perderse si se reinstala la app o se cambia de móvil. Como la medición y el guardado son enteramente responsabilidad de la app, el firmware no necesita saber nada del resultado — solo mover la máquina de estados.
 
-### 7.3 Pantalla de dirección de pisada — **PROPUESTA, pendiente de diseño de implementación**
+**Protocolo BLE implementado** (`components/calibration_manager/`, mismo canal `CHR_CMD` que OTA, rango de opcode separado):
+- `CAL_CMD_START` (`0x20`): la app lo manda para entrar en calibración. El firmware comprueba que esté en `RUNNING_CONNECTED`; si no, responde `CAL_STATUS_ERR` y no hace nada. Si sí, pasa a `SYS_STATE_CALIBRATING` y responde `CAL_STATUS_OK`.
+- `CAL_CMD_END` (`0x21`): la app lo manda cuando decide que ya ha medido suficiente (duración/criterio de parada, decisión de la app). El firmware comprueba que esté en `CALIBRATING`; si sí, vuelve a `RUNNING_CONNECTED` y responde `CAL_STATUS_OK`.
+- Para que dos módulos (`ota_manager` y `calibration_manager`) puedan compartir la característica `CHR_CMD` sin pisarse, `ble_transport` pasó de un único handler de comandos (`das_ble_set_cmd_handler`) a una lista de hasta 4 (`das_ble_register_cmd_handler`): cada uno devuelve `true` si reconoce el opcode y lo procesa, `false` si no, y se prueban en orden de registro.
+- Esta transición de estado no necesita cola + tarea dedicada como OTA: ni arranca ni para tareas de sensores de verdad (`sensor_manager` las deja activas en todo momento entre `RUNNING_CONNECTED` y `CALIBRATING`), así que `system_state_set()` no bloquea y se puede llamar directamente desde el contexto de la escritura BLE.
 
-A petición del autor: la orientación calculada (§7.1) alimenta una pantalla nueva de la app que muestra, mediante una flecha, hacia dónde se dirige la pisada, para poder detectar desviaciones. Diseño de implementación (qué filtro de los dos alimenta la flecha si solo se muestra una, cómo se visualiza la desviación respecto a una referencia, etc.) todavía no propuesto — pendiente de abordar junto con la implementación del filtro de orientación.
+**Importante — sin verificar con el toolchain real**, igual que el resto de cambios de firmware de este documento (ver §1.1).
+
+### 7.3 Pantalla de dirección de pisada — **PROPUESTA, pendiente de cerrar 2 puntos**
+
+Concepto confirmado por el autor: una línea en pantalla marca la dirección ideal, y una flecha superpuesta indica la desviación en tiempo real respecto a esa línea.
+
+**Pendiente de decidir antes de implementar:**
+1. **Qué filtro alimenta la flecha.** Mahony y Madgwick corren en paralelo (§7.1) para comparar sus resultados en la memoria, pero la pantalla necesita un único valor de yaw en cada instante — ¿uno de los dos como fuente de la UI (¿cuál?), o una combinación/promedio de ambos?
+2. **Cómo se fija la "dirección ideal".** Candidatos: (a) automática, al entrar en `RUNNING_CONNECTED`/empezar a andar, el yaw del primer instante se fija como referencia; (b) manual, un botón "fijar dirección" en la app que el usuario pulsa cuando ya está orientado como quiere. Afecta directamente a la sesión de calibración del §7.2 (si (a), la calibración y la fijación de referencia podrían ser el mismo paso).
 
 ---
 
@@ -195,8 +205,8 @@ Todas las conexiones ya existentes en la app a la plataforma de la universidad s
 | # | Punto | Estado |
 |---|-------|--------|
 | 1 | Ahorro energético adicional: parámetros de conexión BLE por estado (§4.2) | Sin decidir — no rechazada, solo no abordada todavía |
-| 2 | Calibración inicial (§7.2): protocolo BLE concreto para `CALIBRATING`, y dónde se guarda el resultado (app vs. NVS del ESP32-S3) | Pendiente de que el autor elija — planteado, sin cerrar |
-| 3 | Pantalla de dirección de pisada (§7.3): diseño de implementación de la flecha | Pendiente de proponer al autor — todavía no planteado |
+| 2 | Pantalla de dirección de pisada (§7.3): qué filtro (Mahony/Madgwick/combinación) alimenta la flecha | Pendiente de que el autor elija |
+| 3 | Pantalla de dirección de pisada (§7.3): cómo se fija la "dirección ideal" (automática vs. botón manual) | Pendiente de que el autor elija |
 | 4 | Verificación de compilación real (`idf.py build`) | Pendiente de que el autor la ejecute en su entorno (este sandbox no tiene el toolchain de ESP-IDF instalado) |
 
-Resueltos en esta ronda: elección de filtro de orientación — Mahony + Madgwick en paralelo, MARG con magnetómetro, estimador de bias compartido (§7.1); `SYS_STATE_CALIBRATING` añadido a la máquina de estados (§5); DFS por estado implementado, 40MHz en `RUNNING_ADVERTISING` / 80MHz en el resto (§4.2); `CONFIG_USJ_ENABLE_USB_SERIAL_JTAG` confirmado sin tocar (§4.2); comando BLE de reset manual descartado, el reset del §7 se hace íntegramente en la app.
+Resueltos en esta ronda: calibración inicial de bias completa (§7.2) — guardado en la app, protocolo BLE `CAL_CMD_START`/`CAL_CMD_END` implementado en `calibration_manager`, `ble_transport` ahora soporta varios handlers de comando (`das_ble_register_cmd_handler`). Rondas anteriores: filtro de orientación — Mahony + Madgwick en paralelo, MARG con magnetómetro, estimador de bias compartido (§7.1); `SYS_STATE_CALIBRATING` añadido a la máquina de estados (§5); DFS por estado implementado (§4.2); `CONFIG_USJ_ENABLE_USB_SERIAL_JTAG` confirmado sin tocar (§4.2); comando BLE de reset manual descartado, el reset del §7 se hace íntegramente en la app.

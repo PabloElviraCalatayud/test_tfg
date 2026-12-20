@@ -6,7 +6,14 @@
 
 #define BLE_PKT_MAX_SIZE   244
 
-typedef void (*ble_cmd_handler_t)(const uint8_t *data, uint16_t len);
+/**
+ * Handler de comandos BLE (CHR_CMD). Devuelve true si reconoce data[0]
+ * como un opcode suyo y lo ha procesado, false si no -- das_ble_* prueba
+ * los handlers registrados en orden hasta que uno devuelve true (ver
+ * das_ble_register_cmd_handler). Permite que varios modulos (OTA,
+ * calibracion...) compartan la misma caracteristica sin pisarse.
+ */
+typedef bool (*ble_cmd_handler_t)(const uint8_t *data, uint16_t len);
 
 /**
  * Contadores de la cola de envio BLE (ver das_ble_notify). `dropped` cuenta
@@ -31,6 +38,13 @@ esp_err_t das_ble_init(void);
  * especificacion_tecnica_decisiones_diseno.md).
  */
 bool das_ble_notify(const uint8_t *data, uint16_t len);
-void das_ble_set_cmd_handler(ble_cmd_handler_t handler);
+
+/**
+ * Registra un handler de comandos adicional (hasta BLE_CMD_MAX_HANDLERS).
+ * Se prueban en el orden en que se registraron; el primero que devuelva
+ * true se queda con el comando.
+ */
+bool das_ble_register_cmd_handler(ble_cmd_handler_t handler);
+
 bool das_ble_is_connected(void);
 ble_tx_stats_t das_ble_get_tx_stats(void);

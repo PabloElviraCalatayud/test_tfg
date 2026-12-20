@@ -37,8 +37,11 @@ static const ble_uuid128_t CHR_CMD_UUID =
 /* Estado */
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_sensor_val_hdl = 0;
-static ble_cmd_handler_t s_cmd_handler = NULL;
 static bool s_notify_enabled = false;
+
+#define BLE_CMD_MAX_HANDLERS 4
+static ble_cmd_handler_t s_cmd_handlers[BLE_CMD_MAX_HANDLERS];
+static int s_cmd_handler_count = 0;
 
 #define TX_QUEUE_DEPTH 8
 
@@ -75,7 +78,9 @@ static int cmd_chr_access(uint16_t conn_handle, uint16_t attr_handle,
     if (ble_hs_mbuf_to_flat(ctxt->om, buf, sizeof(buf), &out_len) != 0)
       return BLE_ATT_ERR_UNLIKELY;
 
-    if (s_cmd_handler) s_cmd_handler(buf, out_len);
+    for (int i = 0; i < s_cmd_handler_count; i++) {
+      if (s_cmd_handlers[i](buf, out_len)) break;
+    }
   }
 
   return 0;
@@ -298,8 +303,12 @@ ble_tx_stats_t das_ble_get_tx_stats(void) {
   return stats;
 }
 
-void das_ble_set_cmd_handler(ble_cmd_handler_t handler) {
-  s_cmd_handler = handler;
+bool das_ble_register_cmd_handler(ble_cmd_handler_t handler) {
+  if (!handler || s_cmd_handler_count >= BLE_CMD_MAX_HANDLERS) {
+    return false;
+  }
+  s_cmd_handlers[s_cmd_handler_count++] = handler;
+  return true;
 }
 
 bool das_ble_is_connected(void) {
