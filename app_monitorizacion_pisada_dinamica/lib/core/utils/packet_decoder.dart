@@ -3,21 +3,31 @@
 // Espejo exacto del formato definido en packet_builder.h / packet_builder.c
 // del firmware ESP32-NimBLE.
 //
-// Formato del paquete (59 bytes), RAW — el firmware NO convierte nada a
+// Formato del paquete (60 bytes), RAW — el firmware NO convierte nada a
 // unidades físicas, solo manda las cuentas crudas de los sensores. Toda la
 // conversión física se hace aquí, con las fórmulas de sensor_calibration.dart
 // (así se puede recalibrar sin reflashear el ESP32-S3):
-//   [0]      type      (0x01 = sensor, 0x02 = ACK, 0x03 = status)
-//   [1]      version   debe coincidir con kPktProtoVersion
-//   [2-3]    seq       uint16 big-endian
-//   [4-7]    ts_ms     uint32 big-endian
-//   [8-57]   payload   50 bytes, 25 × int16 big-endian, RAW, orden fijo:
+//   [0]      type        (0x01 = sensor, 0x02 = ACK, 0x03 = status)
+//   [1]      version     debe coincidir con kPktProtoVersion
+//   [2]      fresh_mask  bit0=IMU fresco, bit1=ADC(FSR+NTC) fresco en este
+//                        paquete (ver nota mas abajo)
+//   [3-4]    seq         uint16 big-endian
+//   [5-8]    ts_ms       uint32 big-endian
+//   [9-58]   payload     50 bytes, 25 × int16 big-endian, RAW, orden fijo:
 //              [0-2]   accel_x, accel_y, accel_z   (registros LSM9DS1)
 //              [3-5]   gyro_x,  gyro_y,  gyro_z    (registros LSM9DS1)
 //              [6-8]   mag_x,   mag_y,   mag_z     (registros LSM9DS1)
 //              [9-20]  pressure_raw[0..11]         (cuentas ADC, 12 FSR)
 //              [21-24] thermistor_raw[0..3]        (cuentas ADC, 4 NTC)
-//   [58]     CRC-8     polinomio 0x07, init 0xFF
+//   [59]     CRC-8       polinomio 0x07, init 0xFF
+//
+// El paquete sale siempre completo y a 120Hz fijo (objetivo; el ADS1115 no
+// puede refrescar sus 16 canales a esa frecuencia -- ver documentacion/
+// especificacion_tecnica_decisiones_diseno.md). Cuando un bloque no tiene
+// dato nuevo, el payload repite el ultimo valor conocido; fresh_mask le
+// dice a quien consume el paquete que bloque es realmente nuevo en este
+// tick. SensorPacket expone fresh_mask tal cual para que quien lo consuma
+// decida si lo usa (p.ej. para no reprocesar un valor repetido).
 
 import 'dart:typed_data';
 import 'dart:math';
@@ -29,12 +39,16 @@ import 'sensor_calibration.dart';
 const int kPktTypeSensor = 0x01;
 const int kPktTypeAck    = 0x02;
 const int kPktTypeStatus = 0x03;
-const int kPktProtoVersion = 2;
-const int kPktSensorSize = 59;
-const int kPktHeaderBytes = 8;
+const int kPktProtoVersion = 3;
+const int kPktSensorSize = 60;
+const int kPktHeaderBytes = 9;
 const int kPktPayloadBytes = 50;
 const int kNumPressureSensors = 12;
 const int kNumThermistorSensors = 4;
+
+// fresh_mask (byte [2] del header) -- ver cabecera del fichero.
+const int kPktFreshImu = 1 << 0;
+const int kPktFreshAdc = 1 << 1;
 
 // OTA commands (Flutter → ESP32 via CHR_CMD write)
 const int kOtaCmdStart = 0x10; // [0x10][4B total_size LE]
@@ -54,8 +68,17 @@ sealed class DecodedPacket {}
 class SensorPacket extends DecodedPacket {
   final int seq;
   final int tsMs;
+  final int freshMask;
   final SensorData data;
-  SensorPacket({required this.seq, required this.tsMs, required this.data});
+  SensorPacket({
+    required this.seq,
+    required this.tsMs,
+    required this.freshMask,
+    required this.data,
+  });
+
+  bool get imuFresh => (freshMask & kPktFreshImu) != 0;
+  bool get adcFresh => (freshMask & kPktFreshAdc) != 0;
 }
 
 class AckPacket extends DecodedPacket {
@@ -131,8 +154,9 @@ class PacketDecoder {
     if (buf[kPktHeaderBytes + kPktPayloadBytes] != expectedCrc) return null;
 
     // ── Header ────────────────────────────────────────────────────────────
-    final seq  = (buf[2] << 8) | buf[3];
-    final tsMs = (buf[4] << 24) | (buf[5] << 16) | (buf[6] << 8) | buf[7];
+    final freshMask = buf[2];
+    final seq  = (buf[3] << 8) | buf[4];
+    final tsMs = (buf[5] << 24) | (buf[6] << 16) | (buf[7] << 8) | buf[8];
 
     // ── Payload: 25 × int16 BE, RAW ──────────────────────────────────────
     int off = kPktHeaderBytes;
@@ -186,6 +210,7 @@ class PacketDecoder {
     return SensorPacket(
       seq: seq,
       tsMs: tsMs,
+      freshMask: freshMask,
       data: SensorData(
         fsr: fsr,
         temperature: temperature,

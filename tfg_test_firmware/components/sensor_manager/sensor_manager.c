@@ -1,6 +1,7 @@
 #include "sensor_manager.h"
 #include "imu_driver.h"
 #include "ads1115.h"
+#include "system_state.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -69,19 +70,37 @@ static TaskHandle_t imu_task_handle;
 static TaskHandle_t adc_task_handle;
 static TaskHandle_t console_task_handle;
 
-/* Task (normalmente app_task en main.c) a la que avisar cuando hay IMU
- * nuevo, para poder mandar por BLE dirigido por eventos en vez de a una
- * tasa de polling fija. NULL hasta que main.c la registra. */
-static TaskHandle_t s_notify_task = NULL;
+/*
+ * Orquestacion de imu_task/adc_task ligada a la maquina de estados
+ * (system_state): se crean al entrar en cualquier sub-estado RUNNING_* y
+ * se destruyen de forma ordenada al entrar en IDLE/ERROR, para que nunca
+ * haya dos tareas compitiendo por el mismo bus I2C. console_task no toca
+ * hardware (solo lee `frame` y hace log), asi que se deja fuera de este
+ * ciclo y sigue corriendo siempre que CONFIG_DAS_ENABLE_CONSOLE_TASK este
+ * activo.
+ */
+static volatile bool   s_tasks_should_run = false;
+static bool            s_tasks_active     = false;
+static SemaphoreHandle_t s_stop_sem       = NULL;  /* contador, una señal por tarea al salir */
 
-void sensor_manager_set_notify_task(TaskHandle_t task) {
-  s_notify_task = task;
-}
+#define NUM_HW_SENSOR_TASKS 2  /* imu_task + adc_task */
+
+static void on_system_state_change(system_state_t new_state);
 
 static void imu_task(void *arg) {
   imu_data_t data;
 
   while (1) {
+
+    /*
+     * Se comprueba al principio de cada iteracion, nunca a mitad de una
+     * transaccion I2C en curso: la iteracion actual siempre termina de
+     * escribir su dato antes de que la tarea pueda auto-eliminarse.
+     */
+    if (!s_tasks_should_run) {
+      xSemaphoreGive(s_stop_sem);
+      vTaskDelete(NULL);
+    }
 
     if (imu_driver_read(&data) == ESP_OK) {
 
@@ -99,11 +118,9 @@ static void imu_task(void *arg) {
       frame.my = data.my;
       frame.mz = data.mz;
 
-      xSemaphoreGive(mutex);
+      frame.imu_seq++;
 
-      if (s_notify_task) {
-        xTaskNotifyGive(s_notify_task);
-      }
+      xSemaphoreGive(mutex);
     }
 
     vTaskDelay(pdMS_TO_TICKS(20));
@@ -116,6 +133,11 @@ static void adc_task(void *arg) {
   int16_t thermistor_raw[SM_NUM_THERMISTOR_SENSORS];
 
   while (1) {
+
+    if (!s_tasks_should_run) {
+      xSemaphoreGive(s_stop_sem);
+      vTaskDelete(NULL);
+    }
 
     int fsr_idx = 0;
     for (int dev = 0; dev < ADS1115_FSR_DEVICE_COUNT; dev++) {
@@ -183,6 +205,7 @@ static void adc_task(void *arg) {
 
     memcpy(frame.pressure_raw, pressure_raw, sizeof(pressure_raw));
     memcpy(frame.thermistor_raw, thermistor_raw, sizeof(thermistor_raw));
+    frame.adc_seq++;
 
     xSemaphoreGive(mutex);
 
@@ -326,6 +349,35 @@ void sensor_manager_init(void) {
   }
 
   mutex = xSemaphoreCreateMutex();
+  s_stop_sem = xSemaphoreCreateCounting(NUM_HW_SENSOR_TASKS, 0);
+
+#if CONFIG_DAS_ENABLE_CONSOLE_TASK
+  xTaskCreate(
+    console_task,
+    "console_task",
+    4096,
+    NULL,
+    3,
+    &console_task_handle
+  );
+#endif
+
+  /*
+   * imu_task/adc_task NO se crean aqui: las arranca/para el callback de
+   * system_state segun el estado entre en/salga de un RUNNING_* (ver
+   * on_system_state_change). El primer arranque ocurre cuando main.c
+   * llama a system_state_set(SYS_STATE_RUNNING_ADVERTISING) tras esta
+   * funcion.
+   */
+  system_state_register_cb(on_system_state_change);
+}
+
+/* ── Arranque/parada ordenados ligados a la maquina de estados ──────────── */
+
+void sensor_manager_start(void) {
+  if (s_tasks_active) return;
+
+  s_tasks_should_run = true;
 
   xTaskCreate(
     imu_task,
@@ -345,16 +397,50 @@ void sensor_manager_init(void) {
     &adc_task_handle
   );
 
-#if CONFIG_DAS_ENABLE_CONSOLE_TASK
-  xTaskCreate(
-    console_task,
-    "console_task",
-    4096,
-    NULL,
-    3,
-    &console_task_handle
-  );
-#endif
+  s_tasks_active = true;
+  ESP_LOGI(TAG, "Tareas de sensores (IMU/ADC) iniciadas");
+}
+
+void sensor_manager_stop(void) {
+  if (!s_tasks_active) return;
+
+  s_tasks_should_run = false;
+
+  /*
+   * Cada tarea se auto-elimina (vTaskDelete(NULL)) tras comprobar el flag
+   * al principio de su propia iteracion, nunca a mitad de una transaccion
+   * I2C -- por eso se espera aqui a que ambas den la señal de salida en
+   * vez de borrarlas directamente desde fuera.
+   */
+  for (int i = 0; i < NUM_HW_SENSOR_TASKS; i++) {
+    if (xSemaphoreTake(s_stop_sem, pdMS_TO_TICKS(1000)) != pdTRUE) {
+      ESP_LOGW(TAG, "Timeout esperando parada ordenada de tarea de sensor (%d/%d)",
+               i + 1, NUM_HW_SENSOR_TASKS);
+    }
+  }
+
+  imu_task_handle = NULL;
+  adc_task_handle = NULL;
+  s_tasks_active  = false;
+  ESP_LOGI(TAG, "Tareas de sensores (IMU/ADC) detenidas");
+}
+
+static void on_system_state_change(system_state_t new_state) {
+  /*
+   * Los sensores (IMU/ADC, I2C) solo estan activos con BLE realmente
+   * conectado. En RUNNING_ADVERTISING (estado base) y en
+   * RUNNING_DISCONNECTED el unico periferico que tiene que seguir
+   * funcionando es el radio BLE -- el resto se apaga. OTA y CALIBRATING
+   * son la excepcion: no paran el muestreo (CALIBRATING necesita el IMU
+   * encendido para medir el bias; OTA solo pausa el envio de paquetes,
+   * ver app_task en main.c). CALIBRATING solo se entra desde
+   * RUNNING_CONNECTED, donde los sensores ya estan arrancados.
+   */
+  if (new_state == SYS_STATE_RUNNING_CONNECTED) {
+    sensor_manager_start();
+  } else if (new_state != SYS_STATE_OTA && new_state != SYS_STATE_CALIBRATING) {
+    sensor_manager_stop();
+  }
 }
 
 bool sensor_manager_get_frame(

@@ -37,8 +37,11 @@ static const ble_uuid128_t CHR_CMD_UUID =
 /* Estado */
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_sensor_val_hdl = 0;
-static ble_cmd_handler_t s_cmd_handler = NULL;
 static bool s_notify_enabled = false;
+
+#define BLE_CMD_MAX_HANDLERS 4
+static ble_cmd_handler_t s_cmd_handlers[BLE_CMD_MAX_HANDLERS];
+static int s_cmd_handler_count = 0;
 
 #define TX_QUEUE_DEPTH 8
 
@@ -48,6 +51,9 @@ typedef struct {
 } ble_pkt_t;
 
 static QueueHandle_t s_tx_queue = NULL;
+
+static volatile uint32_t s_tx_sent    = 0;
+static volatile uint32_t s_tx_dropped = 0;
 
 /* Forward */
 static void das_ble_advertise(void);
@@ -72,7 +78,9 @@ static int cmd_chr_access(uint16_t conn_handle, uint16_t attr_handle,
     if (ble_hs_mbuf_to_flat(ctxt->om, buf, sizeof(buf), &out_len) != 0)
       return BLE_ATT_ERR_UNLIKELY;
 
-    if (s_cmd_handler) s_cmd_handler(buf, out_len);
+    for (int i = 0; i < s_cmd_handler_count; i++) {
+      if (s_cmd_handlers[i](buf, out_len)) break;
+    }
   }
 
   return 0;
@@ -129,7 +137,9 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
         ESP_LOGI(TAG, "Cliente conectado");
         s_conn_handle = event->connect.conn_handle;
 
-        system_state_set(SYS_STATE_CONNECTED);
+        /* Handshake (MTU + parametros de conexion) en curso antes de dar
+         * la conexion por completamente operativa. */
+        system_state_set(SYS_STATE_RUNNING_CONNECTING);
 
         ble_att_set_preferred_mtu(247);
         ble_gattc_exchange_mtu(s_conn_handle, NULL, NULL);
@@ -156,6 +166,8 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
         };
         ble_gap_update_params(s_conn_handle, &conn_params);
 
+        system_state_set(SYS_STATE_RUNNING_CONNECTED);
+
       } else {
         ESP_LOGW(TAG, "Fallo conexión");
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -169,7 +181,9 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
       s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
       s_notify_enabled = false;
 
-      system_state_set(SYS_STATE_RUNNING);
+      /* Perdio el enlace pero sigue muestreando -- distinto del estado
+       * inicial de "anunciando, nunca conectado" que ve RUNNING_ADVERTISING. */
+      system_state_set(SYS_STATE_RUNNING_DISCONNECTED);
 
       das_ble_advertise();
       break;
@@ -265,15 +279,36 @@ bool das_ble_notify(const uint8_t *data, uint16_t len) {
   pkt.len = len;
   memcpy(pkt.data, data, len);
 
-  if (xQueueSend(s_tx_queue, &pkt, pdMS_TO_TICKS(50)) != pdTRUE) {
-    ESP_LOGW(TAG, "queue full");
+  /*
+   * Sin espera (timeout 0): a la cadencia fija de 120Hz del despachador
+   * de paquetes, bloquear aqui aunque sea 1 tick le haria perder su propio
+   * ritmo. Si la cola esta llena simplemente se descarta este paquete --
+   * contabilizado para poder comparar frecuencia real vs teorica (ver
+   * das_ble_get_tx_stats).
+   */
+  if (xQueueSend(s_tx_queue, &pkt, 0) != pdTRUE) {
+    s_tx_dropped++;
     return false;
   }
+
+  s_tx_sent++;
   return true;
 }
 
-void das_ble_set_cmd_handler(ble_cmd_handler_t handler) {
-  s_cmd_handler = handler;
+ble_tx_stats_t das_ble_get_tx_stats(void) {
+  ble_tx_stats_t stats = {
+    .sent    = s_tx_sent,
+    .dropped = s_tx_dropped,
+  };
+  return stats;
+}
+
+bool das_ble_register_cmd_handler(ble_cmd_handler_t handler) {
+  if (!handler || s_cmd_handler_count >= BLE_CMD_MAX_HANDLERS) {
+    return false;
+  }
+  s_cmd_handlers[s_cmd_handler_count++] = handler;
+  return true;
 }
 
 bool das_ble_is_connected(void) {
