@@ -312,9 +312,17 @@ void sensor_manager_init(void) {
   scan_bus(bus0, 0);
   scan_bus(bus1, 1);
 
-  ESP_ERROR_CHECK(
-    imu_driver_init(bus0)
-  );
+  /*
+   * No se aborta si el IMU no responde: igual que con el ADS1115 justo
+   * debajo, puede que la PCB sensorizada todavia no este conectada (ej.
+   * bring-up de la placa sola). imu_task ya comprueba el resultado de
+   * cada imu_driver_read() y simplemente no actualiza frame si falla,
+   * asi que dejar el IMU "no disponible" tras un fallo aqui es seguro.
+   */
+  esp_err_t imu_err = imu_driver_init(bus0);
+  if (imu_err != ESP_OK) {
+    ESP_LOGW(TAG, "IMU no disponible en bus0 (err=0x%x), se omite", imu_err);
+  }
 
   for (int i = 0; i < ADS1115_NUM_DEVICES; i++) {
     ads1115_config_t adc_cfg = {

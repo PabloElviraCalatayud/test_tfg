@@ -282,14 +282,23 @@ void app_main(void) {
    * Configuracion inicial de la DFS a 80MHz de suelo (estado seguro antes
    * de que exista ningun system_state todavia); on_state_change_pm la
    * reajusta por estado en cuanto arranca la maquina de estados.
+   *
+   * No se usa ESP_ERROR_CHECK: si el toolchain/sdkconfig de turno no
+   * tiene PM_ENABLE o FREERTOS_USE_TICKLESS_IDLE activos, esp_pm_configure
+   * devuelve ESP_ERR_NOT_SUPPORTED. Es solo un ahorro de energia, no una
+   * dependencia del resto del sistema -- abortar el arranque por esto
+   * dejaria la placa en bucle de reinicio por una desincronizacion de
+   * configuracion, perdiendo BLE/sensores/consola sin necesidad.
    */
-  ESP_ERROR_CHECK(
-    esp_pm_configure(&(esp_pm_config_t){
-      .max_freq_mhz = 160,
-      .min_freq_mhz = PM_MIN_FREQ_MHZ_ACTIVE,
-      .light_sleep_enable = true,
-    })
-  );
+  esp_err_t pm_err = esp_pm_configure(&(esp_pm_config_t){
+    .max_freq_mhz = 160,
+    .min_freq_mhz = PM_MIN_FREQ_MHZ_ACTIVE,
+    .light_sleep_enable = true,
+  });
+
+  if (pm_err != ESP_OK) {
+    ESP_LOGW(TAG, "esp_pm_configure inicial fallo: %s", esp_err_to_name(pm_err));
+  }
 
   /*
    * NimBLE imprime una linea por cada "GATT procedure initiated" (osea,
