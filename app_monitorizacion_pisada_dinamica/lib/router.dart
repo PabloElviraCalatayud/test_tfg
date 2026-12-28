@@ -8,6 +8,8 @@ import 'features/history/presentation/screens/history_screen.dart';
 import 'features/recording/presentation/screens/recording_screen.dart';
 import 'features/profile/presentation/screens/profile_screen.dart';
 import 'features/ota/presentation/screens/ota_screen.dart';
+import 'features/calibration/presentation/screens/calibration_screen.dart';
+import 'features/heading/presentation/screens/heading_screen.dart';
 
 final router = GoRouter(
   initialLocation: '/dashboard',
@@ -45,6 +47,14 @@ final router = GoRouter(
     GoRoute(
       path: '/ota',
       builder: (_, __) => const OtaScreen(),
+    ),
+    GoRoute(
+      path: '/calibration',
+      builder: (_, __) => const CalibrationScreen(),
+    ),
+    GoRoute(
+      path: '/heading',
+      builder: (_, __) => const HeadingScreen(),
     ),
   ],
 );

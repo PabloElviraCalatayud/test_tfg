@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../theme/app_colors.dart';
 import '../../shared/providers/device_provider.dart';
 import '../../shared/providers/user_provider.dart';
+import '../../shared/providers/calibration_provider.dart';
 import '../../features/device/presentation/screens/device_bottom_sheet.dart';
 
 class AppScaffold extends ConsumerWidget {
@@ -35,6 +36,22 @@ class AppScaffold extends ConsumerWidget {
     final device = ref.watch(deviceProvider);
     final user   = ref.watch(userProfileProvider);
 
+    // Calibración automática (§7.2): la primera vez que se conecta el
+    // sensor por BLE y todavía no hay una calibración guardada, se lleva
+    // al usuario directo a /calibration -- sin esto, "calibrar" quedaría
+    // escondido en la hoja de dispositivo y es fácil que nadie lo
+    // encuentre antes de usar la pantalla de dirección por primera vez.
+    ref.listen<DeviceInfo>(deviceProvider, (previous, next) {
+      final wasConnected = previous?.status == DeviceStatus.connected;
+      if (next.status == DeviceStatus.connected &&
+          !wasConnected &&
+          !ref.read(calibrationProvider).calibrated) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted) context.push('/calibration');
+        });
+      }
+    });
+
     return Scaffold(
       backgroundColor: AppColors.bgPrimary,
       appBar: AppBar(
@@ -62,6 +79,13 @@ class AppScaffold extends ConsumerWidget {
             ),
 
             const Spacer(),
+
+            // ── Heading button (§7.3) ─────────────────────────
+            IconButton(
+              icon: const Icon(Icons.explore_outlined, color: AppColors.textSecondary),
+              tooltip: 'Dirección de pisada',
+              onPressed: () => context.push('/heading'),
+            ),
 
             // ── Device button ────────────────────────────────
             GestureDetector(

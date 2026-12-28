@@ -12,6 +12,7 @@ import 'device_provider.dart';
 import '../../core/services/mqtt_service.dart';
 import 'history_provider.dart';
 import 'recording_provider.dart';
+import 'orientation_provider.dart';
 
 final useFakeDataProvider = StateProvider<bool>((ref) => true);
 final _extraStepsProvider = StateProvider<int>((ref) => 0);
@@ -172,6 +173,11 @@ class SensorDataNotifier extends StateNotifier<SensorData>
     final useFake = _ref.read(useFakeDataProvider);
     debugPrint('[STEPS] _restartFlow useFakeData=$useFake');
 
+    // Cambiar de fuente de datos (real <-> simulada) es una discontinuidad
+    // real de orientación -- igual que una reconexión BLE nueva (ver
+    // _startBleListener), reempezar los filtros desde cero.
+    _ref.read(orientationProvider.notifier).reset();
+
     if (useFake) {
       _startFakeTimer();
     } else {
@@ -265,6 +271,24 @@ class SensorDataNotifier extends StateNotifier<SensorData>
     _ref.read(_extraStepsProvider.notifier).state = extra;
 
     final snapshot = FakeData.generateWalking(dt, stepCount: 6842 + extra);
+
+    // Alimenta también los filtros de orientación en modo simulado --
+    // así la pantalla de dirección (heading_screen.dart) funciona sin
+    // depender de tener el ESP32-S3 conectado (demo/pruebas de UI).
+    _ref.read(orientationProvider.notifier).processImuSample(
+          now: now,
+          gxDps: snapshot.gyroX,
+          gyDps: snapshot.gyroY,
+          gzDps: snapshot.gyroZ,
+          ax: snapshot.accX,
+          ay: snapshot.accY,
+          az: snapshot.accZ,
+          mx: snapshot.magX,
+          my: snapshot.magY,
+          mz: snapshot.magZ,
+          fsr: snapshot.fsr,
+        );
+
     final phase = _phaseClassifier.classify(snapshot.fsr);
     final stepEdge = _lastPhase == GaitPhase.swing && phase != GaitPhase.swing;
     _lastPhase = phase;
@@ -310,6 +334,10 @@ class SensorDataNotifier extends StateNotifier<SensorData>
         _stepArmed = true;
         _phaseClassifier.reset();
         _lastPhase = GaitPhase.swing;
+        // Una reconexión no garantiza continuidad de orientación (el pie
+        // pudo moverse mientras tanto) -- reempezar los filtros desde
+        // cero evita arrastrar un estado de cuaternión obsoleto.
+        _ref.read(orientationProvider.notifier).reset();
         debugPrint('[STEPS] Conexion BLE nueva -> base de pasos reseteada');
       } else if (bleState != BleConnectionState.connected &&
           lastBleState == BleConnectionState.connected &&
@@ -330,6 +358,28 @@ class SensorDataNotifier extends StateNotifier<SensorData>
       if (!mounted) return;
 
       if (packet is SensorPacket) {
+        // Fusión de orientación (Mahony+Madgwick, §7.1): solo con IMU
+        // fresco en este paquete, para no reprocesar el mismo valor
+        // repetido como si fuera una muestra nueva (ver cabecera de
+        // packet_decoder.dart sobre fresh_mask). ts_ms es el reloj del
+        // propio ESP32-S3 -- da un dt real entre muestras IMU sin el
+        // jitter de la transmisión BLE que tendría DateTime.now() aquí.
+        if (packet.imuFresh) {
+          _ref.read(orientationProvider.notifier).processImuSample(
+                now: DateTime.fromMillisecondsSinceEpoch(packet.tsMs),
+                gxDps: packet.data.gyroX,
+                gyDps: packet.data.gyroY,
+                gzDps: packet.data.gyroZ,
+                ax: packet.data.accX,
+                ay: packet.data.accY,
+                az: packet.data.accZ,
+                mx: packet.data.magX,
+                my: packet.data.magY,
+                mz: packet.data.magZ,
+                fsr: packet.data.fsr,
+              );
+        }
+
         final goal = _ref.read(stepGoalProvider);
         final newStepCount = _detectSteps(packet.data.fsr, packet.data.temperature);
 

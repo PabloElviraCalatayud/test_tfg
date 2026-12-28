@@ -61,6 +61,20 @@ const int kOtaAckStart = 0x10;
 const int kOtaAckChunk = 0x11;
 const int kOtaAckEnd   = 0x12;
 
+// Calibration commands (Flutter → ESP32 via CHR_CMD write) -- ver
+// components/calibration_manager/include/calibration_manager.h en el
+// firmware. RUNNING_CONNECTED <-> CALIBRATING; el cálculo del bias en sí
+// y su persistencia son responsabilidad de la app (ver
+// calibration_provider.dart), el firmware solo mueve la máquina de
+// estados para mantener los sensores encendidos durante la calibración.
+const int kCalCmdStart = 0x20;
+const int kCalCmdEnd   = 0x21;
+
+// Calibration ACK status (mismo formato que los ACK de OTA: PKT_ACK_SIZE,
+// type=kPktTypeAck, ack_type=kCalCmdStart/kCalCmdEnd, status 0=OK).
+const int kCalStatusOk  = 0x00;
+const int kCalStatusErr = 0x01;
+
 // ─── Resultado de decodificación ──────────────────────────────────────────────
 
 sealed class DecodedPacket {}
@@ -247,4 +261,9 @@ class PacketDecoder {
 
   static Uint8List buildOtaEnd()   => Uint8List.fromList([kOtaCmdEnd]);
   static Uint8List buildOtaAbort() => Uint8List.fromList([kOtaCmdAbort]);
+
+  // ── Constructores de comandos de calibración ────────────────────────────
+
+  static Uint8List buildCalStart() => Uint8List.fromList([kCalCmdStart]);
+  static Uint8List buildCalEnd()   => Uint8List.fromList([kCalCmdEnd]);
 }
