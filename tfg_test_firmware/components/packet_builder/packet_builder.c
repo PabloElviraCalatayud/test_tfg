@@ -42,7 +42,7 @@ void packet_builder_init(void)
 }
 
 /* ── Sensor packet (RAW, sin convertir) ─────────────────────────────────── */
-bool packet_build_sensor(const sensor_data_t *d, uint8_t *buf, size_t *out_len)
+bool packet_build_sensor(const sensor_data_t *d, uint8_t fresh_mask, uint8_t *buf, size_t *out_len)
 {
   if (!d || !buf || !out_len) {
     return false;
@@ -55,12 +55,13 @@ bool packet_build_sensor(const sensor_data_t *d, uint8_t *buf, size_t *out_len)
   /* ── Header ─────────────────────────────────────────────────────────── */
   buf[0] = PKT_TYPE_SENSOR;
   buf[1] = PKT_PROTO_VERSION;
-  buf[2] = (uint8_t)(s_seq >> 8);
-  buf[3] = (uint8_t)(s_seq & 0xFF);
-  buf[4] = (uint8_t)(ts_ms >> 24);
-  buf[5] = (uint8_t)(ts_ms >> 16);
-  buf[6] = (uint8_t)(ts_ms >>  8);
-  buf[7] = (uint8_t)(ts_ms      );
+  buf[2] = fresh_mask;
+  buf[3] = (uint8_t)(s_seq >> 8);
+  buf[4] = (uint8_t)(s_seq & 0xFF);
+  buf[5] = (uint8_t)(ts_ms >> 24);
+  buf[6] = (uint8_t)(ts_ms >> 16);
+  buf[7] = (uint8_t)(ts_ms >>  8);
+  buf[8] = (uint8_t)(ts_ms      );
   s_seq++;
 
   /* ── Payload: 25 x int16 BE, RAW, ancho fijo, sin convertir ───────────── */

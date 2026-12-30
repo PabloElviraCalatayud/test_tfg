@@ -3,6 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../shared/providers/device_provider.dart';
 import '../../../../shared/providers/sensor_provider.dart';
+import '../../../../shared/providers/history_provider.dart';
+import '../../../../shared/providers/recording_provider.dart';
+import '../../../../shared/providers/orientation_provider.dart';
+import '../../../../shared/providers/calibration_provider.dart';
 import '../../../../core/services/mqtt_service.dart';
 
 class DebugScreen extends ConsumerWidget {
@@ -12,6 +16,10 @@ class DebugScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final data = ref.watch(sensorDataProvider);
     final useFake = ref.watch(useFakeDataProvider);
+    final isRecording = ref.watch(isRecordingProvider);
+    final orientation = ref.watch(orientationProvider);
+    final cal = ref.watch(calibrationProvider);
+    const radToDeg = 180.0 / 3.14159265358979;
 
     return Scaffold(
       backgroundColor: AppColors.bgPrimary,
@@ -38,20 +46,34 @@ class DebugScreen extends ConsumerWidget {
                   Switch(
                     value: useFake,
                     activeThumbColor: AppColors.accent,
-                    onChanged: (v) =>
-                    ref.read(useFakeDataProvider.notifier).state = v,
+                    // Desactivado mientras hay una grabación en curso: cambiar
+                    // de fuente a mitad de una sesión mezclaría datos reales
+                    // y simulados bajo el mismo "source" grabado al empezar.
+                    onChanged: isRecording
+                        ? null
+                        : (v) => ref.read(useFakeDataProvider.notifier).state = v,
                   ),
                 ],
               ),
             ),
+            if (isRecording)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text(
+                  'Hay una grabación en curso (pestaña Sesiones): no se puede '
+                  'cambiar de fuente de datos hasta detenerla.',
+                  style: TextStyle(color: AppColors.textDisabled, fontSize: 11),
+                ),
+              ),
 
             const SizedBox(height: 16),
 
-            _DebugGroup(title: 'FSR (Presión plantar)', children: [
+            _DebugGroup(title: 'FSR (Presión plantar, normalizado + % relativo)', children: [
               for (int i = 0; i < data.fsr.length; i++)
                 _DebugRow(
                     label: 'FSR${i + 1}',
-                    value: data.fsr[i].toStringAsFixed(3)),
+                    value: '${data.fsr[i].toStringAsFixed(3)}  ·  '
+                        '${data.relativePercent[i].toStringAsFixed(1)}%'),
             ]),
 
             const SizedBox(height: 12),
@@ -120,6 +142,68 @@ class DebugScreen extends ConsumerWidget {
                   value: '${data.yaw.toStringAsFixed(2)}°'),
             ]),
 
+            const SizedBox(height: 12),
+
+            // Fusión MARG en paralelo (§7.1 de la documentación de
+            // decisiones de diseño): Madgwick es el que alimenta la
+            // pantalla de dirección (/heading), Mahony corre solo para
+            // comparar -- sin gold standard externo disponible para este
+            // TFG, la diferencia entre ambos es el método de validación
+            // disponible. Mostrados aquí en crudo, sin suavizar, para
+            // poder volcarlos a una grabación y analizarlos después.
+            _DebugGroup(
+                title: 'Fusión de orientación (Mahony vs Madgwick, MARG)',
+                children: [
+                  _DebugRow(
+                      label: 'MADGWICK ROLL',
+                      value:
+                          '${(orientation.madgwickRollRad * radToDeg).toStringAsFixed(2)}°'),
+                  _DebugRow(
+                      label: 'MADGWICK PITCH',
+                      value:
+                          '${(orientation.madgwickPitchRad * radToDeg).toStringAsFixed(2)}°'),
+                  _DebugRow(
+                      label: 'MADGWICK YAW',
+                      value:
+                          '${(orientation.madgwickYawRad * radToDeg).toStringAsFixed(2)}°'),
+                  _DebugRow(
+                      label: 'MAHONY ROLL',
+                      value:
+                          '${(orientation.mahonyRollRad * radToDeg).toStringAsFixed(2)}°'),
+                  _DebugRow(
+                      label: 'MAHONY PITCH',
+                      value:
+                          '${(orientation.mahonyPitchRad * radToDeg).toStringAsFixed(2)}°'),
+                  _DebugRow(
+                      label: 'MAHONY YAW',
+                      value:
+                          '${(orientation.mahonyYawRad * radToDeg).toStringAsFixed(2)}°'),
+                ]),
+
+            const SizedBox(height: 12),
+
+            // Bias de giroscopio vigente (calibración inicial + reanclaje
+            // continuo del detector de inmovilidad, §7.2) y la "dirección
+            // ideal" fijada en /calibration (§7.3).
+            _DebugGroup(
+                title: 'Calibración (bias giro + dirección ideal)',
+                children: [
+                  _DebugRow(label: 'CALIBRADO', value: cal.calibrated ? 'SÍ' : 'NO'),
+                  _DebugRow(
+                      label: 'BIAS X',
+                      value: '${cal.gyroBiasX.toStringAsFixed(5)} rad/s'),
+                  _DebugRow(
+                      label: 'BIAS Y',
+                      value: '${cal.gyroBiasY.toStringAsFixed(5)} rad/s'),
+                  _DebugRow(
+                      label: 'BIAS Z',
+                      value: '${cal.gyroBiasZ.toStringAsFixed(5)} rad/s'),
+                  _DebugRow(
+                      label: 'DIRECCIÓN IDEAL',
+                      value:
+                          '${(cal.referenceYawRad * radToDeg).toStringAsFixed(2)}°'),
+                ]),
+
             const SizedBox(height: 24),
 
             // BOTÓN TEST MQTT
@@ -143,6 +227,104 @@ class DebugScreen extends ConsumerWidget {
                     color: Colors.black,
                     fontWeight: FontWeight.bold,
                   ),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 24),
+
+            const Text(
+              'HISTORIAL (PRUEBAS)',
+              style: TextStyle(
+                color: AppColors.textDisabled,
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 1.2,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Rellena el historial con datos de ejemplo (o bórralo) para '
+              'poder probar la pantalla de Historial sin esperar semanas '
+              'de uso real.',
+              style: TextStyle(color: AppColors.textDisabled, fontSize: 11),
+            ),
+            const SizedBox(height: 12),
+
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: AppColors.accent),
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  await ref.read(historyServiceProvider).seedDemoHistory();
+                  invalidateHistory(ref.invalidate);
+                  messenger.showSnackBar(
+                    const SnackBar(content: Text('Historial de prueba generado')),
+                  );
+                },
+                child: const Text(
+                  'Generar historial de prueba',
+                  style: TextStyle(color: AppColors.accent, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: AppColors.danger),
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: () async {
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (dialogContext) => AlertDialog(
+                      backgroundColor: AppColors.bgCard,
+                      title: const Text('Borrar historial',
+                          style: TextStyle(color: AppColors.textPrimary)),
+                      content: const Text(
+                        'Se borrarán todos los pasos guardados y su trazabilidad, '
+                        'de prueba o reales. Esta acción no se puede deshacer.',
+                        style: TextStyle(color: AppColors.textSecondary),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(dialogContext).pop(false),
+                          child: const Text('Cancelar'),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.of(dialogContext).pop(true),
+                          child: const Text('Borrar',
+                              style: TextStyle(color: AppColors.danger)),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirmed != true) return;
+
+                  final messenger = ScaffoldMessenger.of(context);
+                  await ref.read(historyServiceProvider).clearAllHistory();
+                  invalidateHistory(ref.invalidate);
+                  messenger.showSnackBar(
+                    const SnackBar(content: Text('Historial borrado')),
+                  );
+                },
+                child: const Text(
+                  'Borrar historial',
+                  style: TextStyle(color: AppColors.danger, fontWeight: FontWeight.bold),
                 ),
               ),
             ),

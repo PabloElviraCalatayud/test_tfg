@@ -23,6 +23,17 @@ typedef struct {
 
   int16_t pressure_raw[SM_NUM_FSR_SENSORS];
   int16_t thermistor_raw[SM_NUM_THERMISTOR_SENSORS];
+
+  /*
+   * Incrementados cada vez que imu_task / adc_task escriben un dato nuevo
+   * en este frame (bajo el mismo mutex). El despachador de paquetes BLE
+   * los compara contra el ultimo valor que mando para saber que bloque
+   * (IMU / ADC) esta realmente fresco en cada paquete de 120Hz -- ver
+   * documentacion/especificacion_tecnica_decisiones_diseno.md, seccion
+   * "Formato del paquete BLE".
+   */
+  uint32_t imu_seq;
+  uint32_t adc_seq;
 } sensor_frame_t;
 
 void sensor_manager_init(void);
@@ -31,11 +42,3 @@ void sensor_manager_start(void);
 void sensor_manager_stop(void);
 
 bool sensor_manager_get_frame(sensor_frame_t *out_frame);
-
-/**
- * Registra la task que debe despertarse (via xTaskNotifyGive) cada vez
- * que hay una lectura de IMU nueva. Permite que app_task mande paquetes
- * BLE dirigido por eventos (~50Hz, el ritmo real del IMU) en vez de
- * hacer polling a una tasa fija mas alta que la de los datos.
- */
-void sensor_manager_set_notify_task(TaskHandle_t task);

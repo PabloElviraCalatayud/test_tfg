@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../theme/app_colors.dart';
 import '../../shared/providers/device_provider.dart';
 import '../../shared/providers/user_provider.dart';
+import '../../shared/providers/calibration_provider.dart';
 import '../../features/device/presentation/screens/device_bottom_sheet.dart';
 
 class AppScaffold extends ConsumerWidget {
@@ -14,7 +15,8 @@ class AppScaffold extends ConsumerWidget {
 
   int _locationToIndex(String location) {
     if (location.startsWith('/history')) return 1;
-    if (location.startsWith('/debug')) return 2;
+    if (location.startsWith('/sessions')) return 2;
+    if (location.startsWith('/debug')) return 3;
     return 0;
   }
 
@@ -22,7 +24,8 @@ class AppScaffold extends ConsumerWidget {
     switch (index) {
       case 0: context.go('/dashboard'); break;
       case 1: context.go('/history'); break;
-      case 2: context.go('/debug'); break;
+      case 2: context.go('/sessions'); break;
+      case 3: context.go('/debug'); break;
     }
   }
 
@@ -32,6 +35,22 @@ class AppScaffold extends ConsumerWidget {
     final currentIndex = _locationToIndex(location);
     final device = ref.watch(deviceProvider);
     final user   = ref.watch(userProfileProvider);
+
+    // Calibración automática (§7.2): la primera vez que se conecta el
+    // sensor por BLE y todavía no hay una calibración guardada, se lleva
+    // al usuario directo a /calibration -- sin esto, "calibrar" quedaría
+    // escondido en la hoja de dispositivo y es fácil que nadie lo
+    // encuentre antes de usar la pantalla de dirección por primera vez.
+    ref.listen<DeviceInfo>(deviceProvider, (previous, next) {
+      final wasConnected = previous?.status == DeviceStatus.connected;
+      if (next.status == DeviceStatus.connected &&
+          !wasConnected &&
+          !ref.read(calibrationProvider).calibrated) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted) context.push('/calibration');
+        });
+      }
+    });
 
     return Scaffold(
       backgroundColor: AppColors.bgPrimary,
@@ -61,6 +80,13 @@ class AppScaffold extends ConsumerWidget {
 
             const Spacer(),
 
+            // ── Heading button (§7.3) ─────────────────────────
+            IconButton(
+              icon: const Icon(Icons.explore_outlined, color: AppColors.textSecondary),
+              tooltip: 'Dirección de pisada',
+              onPressed: () => context.push('/heading'),
+            ),
+
             // ── Device button ────────────────────────────────
             GestureDetector(
               onTap: () => showModalBottomSheet(
@@ -88,6 +114,11 @@ class AppScaffold extends ConsumerWidget {
             icon: Icon(Icons.history_outlined),
             selectedIcon: Icon(Icons.history),
             label: 'Historial',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.fiber_manual_record_outlined),
+            selectedIcon: Icon(Icons.fiber_manual_record),
+            label: 'Sesiones',
           ),
           NavigationDestination(
             icon: Icon(Icons.bug_report_outlined),

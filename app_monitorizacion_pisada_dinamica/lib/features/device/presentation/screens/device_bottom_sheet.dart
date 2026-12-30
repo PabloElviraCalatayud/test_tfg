@@ -1,6 +1,7 @@
 // lib/features/device/presentation/screens/device_bottom_sheet.dart
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../shared/providers/device_provider.dart';
 
@@ -141,6 +142,18 @@ class _ConnectedContent extends ConsumerWidget {
             ? '${device.deviceId!.substring(0, 8)}…'
             : '—'),
         const SizedBox(height: 20),
+
+        // Calibración (§7.2/§7.3): bias de giroscopio + dirección ideal
+        _ActionButton(
+          icon:  Icons.tune,
+          label: 'Calibrar sensor',
+          color: AppColors.accent,
+          onTap: () {
+            Navigator.pop(context);
+            context.push('/calibration');
+          },
+        ),
+        const SizedBox(height: 10),
 
         // Firmware update
         _FwButton(fwState: fwState, onTap: () => _checkFw(wRef)),

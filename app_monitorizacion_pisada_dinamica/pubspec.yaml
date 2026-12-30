@@ -12,6 +12,11 @@ dependencies:
 
   flutter_riverpod: ^2.5.1
   go_router: ^13.2.0
+  # Fijado en 0.59.0 (justo antes de la migración a los paquetes
+  # material_ui/cupertino_ui en 0.60.0, que exige Flutter >=3.47 -- el
+  # autor tiene Flutter 3.44). Trae el set de componentes shadcn/ui y el
+  # toast estilo Sonner (ShadSonner/ShadToast) en el mismo paquete.
+  shadcn_ui: 0.59.0
   flutter_blue_plus: ^1.32.3
   shared_preferences: ^2.2.3
   permission_handler: ^11.3.1
@@ -29,6 +34,10 @@ dependencies:
   flutter_foreground_task: ^8.10.4
   sqflite: ^2.3.3
   path: ^1.9.0
+
+  # Exportar sesiones grabadas (CSV) para generar gráficas de la memoria.
+  share_plus: ^10.1.2
+  path_provider: ^2.1.4
 
 dev_dependencies:
   flutter_test:

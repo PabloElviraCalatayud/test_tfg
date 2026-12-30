@@ -2,7 +2,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'core/theme/app_theme.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
+import 'core/theme/app_shad_theme.dart';
 import 'router.dart';
 
 void main() {
@@ -31,10 +32,11 @@ class GaitApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp.router(
+    return ShadApp.router(
       title: 'GAIT',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.dark,
+      themeMode: ThemeMode.dark,
+      theme: AppShadTheme.dark,
       routerConfig: router,
     );
   }
