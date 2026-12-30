@@ -17,6 +17,7 @@
 #include "services/gatt/ble_svc_gatt.h"
 
 #include "esp_log.h"
+#include <stdio.h>
 #include <string.h>
 
 static const char *TAG = "BLE";
@@ -54,6 +55,13 @@ static QueueHandle_t s_tx_queue = NULL;
 
 static volatile uint32_t s_tx_sent    = 0;
 static volatile uint32_t s_tx_dropped = 0;
+
+/* "Plantilla" + ultimos 4 digitos hex de la MAC (p.ej. "Plantilla4CA6"),
+ * para poder distinguir varias plantillas encendidas a la vez al
+ * escanear BLE. Se rellena en on_sync(), que es cuando NimBLE ya tiene
+ * una direccion de identidad asignada -- antes de eso (en das_ble_init)
+ * todavia no existe ninguna direccion que leer. */
+static char s_device_name[32] = "Plantilla";
 
 /* Forward */
 static void das_ble_advertise(void);
@@ -116,8 +124,8 @@ static void das_ble_advertise(void) {
 
   struct ble_hs_adv_fields fields = {0};
   fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-  fields.name = (uint8_t *)"ESP32S3-DAS";
-  fields.name_len = 11;
+  fields.name = (uint8_t *)s_device_name;
+  fields.name_len = strlen(s_device_name);
   fields.name_is_complete = 1;
 
   ble_gap_adv_set_fields(&fields);
@@ -206,8 +214,26 @@ static void on_reset(int reason) {
   s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 }
 
+/* ble_hs_id_copy_addr devuelve addr_val en orden little-endian (addr_val[0]
+ * es el octeto menos significativo); los ultimos 4 digitos "humanos" de la
+ * MAC (p.ej. los "4C:A6" finales de 68:b6:b3:3e:4c:a6) son por tanto
+ * addr_val[1] seguido de addr_val[0]. */
+static void build_device_name(void) {
+  uint8_t addr_val[6] = {0};
+
+  if (ble_hs_id_copy_addr(BLE_ADDR_PUBLIC, addr_val, NULL) != 0) {
+    ESP_LOGW(TAG, "No se pudo leer la direccion BLE, uso nombre generico");
+    return;
+  }
+
+  snprintf(s_device_name, sizeof(s_device_name), "Plantilla%02X%02X",
+           addr_val[1], addr_val[0]);
+}
+
 static void on_sync(void) {
   ble_hs_util_ensure_addr(0);
+  build_device_name();
+  ble_svc_gap_device_name_set(s_device_name);
   das_ble_advertise();
 }
 
@@ -260,7 +286,10 @@ esp_err_t das_ble_init(void) {
 
   ble_svc_gap_init();
   ble_svc_gatt_init();
-  ble_svc_gap_device_name_set("ESP32S3-DAS");
+  /* Nombre definitivo (con la MAC real) se fija en on_sync(), una vez
+   * NimBLE tiene direccion de identidad; esto es solo el valor por
+   * defecto mientras tanto. */
+  ble_svc_gap_device_name_set(s_device_name);
 
   ble_gatts_count_cfg(s_gatt_svcs);
   ble_gatts_add_svcs(s_gatt_svcs);

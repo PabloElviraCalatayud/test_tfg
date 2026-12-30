@@ -56,6 +56,7 @@ Subir a 400kHz (Fast Mode) habría sido la palanca de velocidad más directa, pe
 - Pila NimBLE (BLE de bajo consumo), sin WiFi. Ya es así en `ble_transport.c`.
 - El ESP32-S3 actúa como **periférico/GATT-server**: anuncia y espera, no "busca" dispositivos (quien busca y conecta es el móvil, como central). Esto afecta a la nomenclatura de la máquina de estados (§5).
 - **La comunicación es bidireccional**: además de sensores → móvil, el móvil debe poder mandar actualizaciones OTA al ESP32-S3 (ya existe `ota_manager.c` en firmware y `ota_screen.dart` en la app — se mantiene, no se reconstruye desde 0).
+- **Nombre de advertising: `Plantilla` + últimos 4 dígitos hex de la MAC** (p.ej. `Plantilla4CA6`), a petición explícita del autor — necesario para distinguir varias plantillas encendidas a la vez al escanear por BLE. Implementado en `ble_transport.c`: la dirección de identidad de NimBLE no existe todavía en `das_ble_init()` (se resuelve más tarde, al sincronizar con el controlador), así que el nombre se construye en `on_sync()` — con `ble_hs_id_copy_addr(BLE_ADDR_PUBLIC, ...)` — y se usa tanto para el GATT Device Name characteristic (`ble_svc_gap_device_name_set`) como para el campo de nombre del paquete de advertising (`das_ble_advertise`).
 
 ---
 
