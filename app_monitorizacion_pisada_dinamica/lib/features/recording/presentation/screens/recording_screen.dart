@@ -1,6 +1,7 @@
 // lib/features/recording/presentation/screens/recording_screen.dart
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../shared/models/gait_phase.dart';
 import '../../../../shared/models/recording_session.dart';
@@ -131,15 +132,8 @@ class _RecorderCard extends ConsumerWidget {
     final startedAt = ref.watch(recordingStartedAtProvider);
     final stepCount = ref.watch(recordingStepCountProvider);
 
-    return Container(
+    return ShadCard(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        border: isRecording
-            ? Border.all(color: AppColors.danger.withOpacity(0.5))
-            : null,
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -196,33 +190,21 @@ class _RecorderCard extends ConsumerWidget {
             ),
           SizedBox(
             width: double.infinity,
-            child: ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor:
-                    isRecording ? AppColors.danger : AppColors.accent,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              icon: Icon(
-                isRecording ? Icons.stop_rounded : Icons.fiber_manual_record,
-                color: Colors.black,
-              ),
-              label: Text(
-                isRecording ? 'Detener grabación' : 'Iniciar grabación',
-                style: const TextStyle(
-                    color: Colors.black, fontWeight: FontWeight.bold),
-              ),
-              onPressed: () async {
-                final notifier = ref.read(sensorDataProvider.notifier);
-                if (isRecording) {
-                  await notifier.stopRecording();
-                } else {
-                  await notifier.startRecording();
-                }
-              },
-            ),
+            child: isRecording
+                ? ShadButton.destructive(
+                    leading: const Icon(Icons.stop_rounded, size: 18),
+                    onPressed: () async {
+                      await ref.read(sensorDataProvider.notifier).stopRecording();
+                    },
+                    child: const Text('Detener grabación'),
+                  )
+                : ShadButton(
+                    leading: const Icon(Icons.fiber_manual_record, size: 18),
+                    onPressed: () async {
+                      await ref.read(sensorDataProvider.notifier).startRecording();
+                    },
+                    child: const Text('Iniciar grabación'),
+                  ),
           ),
         ],
       ),
@@ -237,12 +219,8 @@ class _EmptySessions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return ShadCard(
       padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: AppColors.bgCard,
-        borderRadius: BorderRadius.circular(14),
-      ),
       child: const Column(
         children: [
           Icon(Icons.timeline, color: AppColors.textDisabled, size: 28),
@@ -292,12 +270,15 @@ class _SessionTileState extends ConsumerState<_SessionTile> {
   Future<void> _export() async {
     if (_exporting || widget.session.sampleCount == 0) return;
     setState(() => _exporting = true);
-    final messenger = ScaffoldMessenger.of(context);
+    final sonner = ShadSonner.of(context);
     try {
       await ref.read(exportServiceProvider).exportAndShare(widget.session);
+      sonner.show(const ShadToast(description: Text('Sesión exportada')));
     } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(content: Text('No se pudo exportar la sesión: $e')),
+      sonner.show(
+        ShadToast.destructive(
+          description: Text('No se pudo exportar la sesión: $e'),
+        ),
       );
     } finally {
       if (mounted) setState(() => _exporting = false);
@@ -317,32 +298,30 @@ class _SessionTileState extends ConsumerState<_SessionTile> {
           style: const TextStyle(color: AppColors.textSecondary),
         ),
         actions: [
-          TextButton(
+          ShadButton.ghost(
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: const Text('Cancelar'),
           ),
-          TextButton(
+          ShadButton.destructive(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Borrar', style: TextStyle(color: AppColors.danger)),
+            child: const Text('Borrar'),
           ),
         ],
       ),
     );
     if (confirmed != true) return;
 
+    final sonner = ShadSonner.of(context);
     await ref.read(historyServiceProvider).deleteRecordingSession(widget.session.id);
     ref.invalidate(recordingSessionsProvider);
+    sonner.show(const ShadToast(description: Text('Sesión borrada')));
   }
 
   @override
   Widget build(BuildContext context) {
     final s = widget.session;
-    return Container(
+    return ShadCard(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppColors.bgCard,
-        borderRadius: BorderRadius.circular(14),
-      ),
       child: Row(
         children: [
           Container(
@@ -383,30 +362,28 @@ class _SessionTileState extends ConsumerState<_SessionTile> {
               ],
             ),
           ),
-          IconButton(
-            tooltip: s.sampleCount == 0
+          Tooltip(
+            message: s.sampleCount == 0
                 ? 'Sin muestras que exportar'
                 : 'Exportar CSV',
-            icon: _exporting
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                        strokeWidth: 2, color: AppColors.accent),
-                  )
-                : Icon(
-                    Icons.ios_share,
-                    color: s.sampleCount == 0
-                        ? AppColors.textDisabled
-                        : AppColors.accent,
-                    size: 20,
-                  ),
-            onPressed: s.sampleCount == 0 ? null : _export,
+            child: ShadIconButton.ghost(
+              icon: _exporting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: AppColors.accent),
+                    )
+                  : const Icon(Icons.ios_share, size: 20),
+              onPressed: s.sampleCount == 0 ? null : _export,
+            ),
           ),
-          IconButton(
-            tooltip: 'Borrar',
-            icon: const Icon(Icons.delete_outline, color: AppColors.danger, size: 20),
-            onPressed: _delete,
+          Tooltip(
+            message: 'Borrar',
+            child: ShadIconButton.destructive(
+              icon: const Icon(Icons.delete_outline, size: 20),
+              onPressed: _delete,
+            ),
           ),
         ],
       ),
